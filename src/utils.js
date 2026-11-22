@@ -62,6 +62,31 @@ export function findAccount(accounts = [], name) {
 }
 // Voucher lines with each account spelled exactly as in the Chart of
 // Accounts. Names that aren't in the chart are left exactly as typed.
+// Two accounts may not share a name (ignoring capitalization and spaces:
+// "Cash", "cash" and " CASH " are the same account) or a code. Returns the
+// clash, or null. exceptId: the account being edited, which may keep its own.
+export function findDuplicateAccount(accounts = [], { name, code } = {}, exceptId = null) {
+  const k = accountKey(name), c = String(code ?? '').trim().toLowerCase()
+  for (const a of accounts) {
+    if (a.id === exceptId) continue
+    if (k && accountKey(a.name) === k) return { field: 'name', account: a }
+    if (c && String(a.code ?? '').trim().toLowerCase() === c) return { field: 'code', account: a }
+  }
+  return null
+}
+export function duplicateAccountMessage(dup) {
+  const a = dup.account
+  return dup.field === 'name'
+    ? `An account named "${a.name}" already exists${a.code ? ` (code ${a.code})` : ''}.`
+    : `Code ${a.code} is already used by "${a.name}".`
+}
+// Groups of accounts that already clash, for flagging old data.
+export function duplicateAccountGroups(accounts = []) {
+  const by = new Map()
+  for (const a of accounts) { const k = accountKey(a.name); if (k) by.set(k, [...(by.get(k) || []), a]) }
+  return [...by.values()].filter(g => g.length > 1)
+}
+
 export function canonicalEntries(entries, accounts) {
   return (entries || []).map(e => {
     const a = findAccount(accounts, e.account)

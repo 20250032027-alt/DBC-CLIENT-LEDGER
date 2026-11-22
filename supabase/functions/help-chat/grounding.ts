@@ -85,6 +85,18 @@ the one concept almost every question eventually comes back to.
   debits and credits don't match can't be posted until it's fixed
 - Each line's description is the **payee** only
 
+# No duplicate accounts
+
+- Two accounts can't share a name (capitalization and spaces don't matter:
+  "Cash", "cash", " CASH " are the same) or a code (blank codes are fine).
+  The New/Edit Account form warns as you type and won't save a duplicate;
+  the starter chart, "Add Missing Accounts", Bulk Import's "add these
+  accounts" and Backup restore all skip names or codes already in use.
+- Duplicates made before this rule are listed in a notice on Chart of
+  Accounts, and in Tally's books check, because their balances are counted
+  twice in Financial Reports. The fix is to delete the extra copy: vouchers
+  match accounts by name, so their entries stay with the one that's kept.
+
 # Voucher passwords (Settings → Data)
 
 - Four voucher actions can each have their own password: **Save a draft**

@@ -153,6 +153,8 @@ Good to know:
     exclude: ['team', 'member', 'user', 'login', 'sign up', 'signup', 'staff', 'employee', 'email'],
     answer: `Go to **Chart of Accounts** and click **New Account**. Give it a name, code, and type: **Asset, Liability, Equity, Revenue,** or **Expense**. The type decides which reports and sections the account shows up in.
 
+Each account needs its own name and code. The app won't let you add a second "Cash" (or "cash"), or reuse a code that's taken.
+
 Starting from nothing? If your chart is empty, there's a **Use Starter Chart of Accounts** button that sets up a standard list for you.`,
   },
   {
