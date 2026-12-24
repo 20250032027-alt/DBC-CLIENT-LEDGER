@@ -251,7 +251,24 @@ create table if not exists public.reports (
 
 -- ============================================================
 -- Missing columns in tables that already existed
+--
+-- updated_at first: existing rows get the day they were created, not today.
+-- With today's date they'd look newer than an edit still waiting on someone's
+-- device, and the app would throw that edit away.
 -- ============================================================
+do $$
+declare t text;
+begin
+  for t in select c.table_name from information_schema.columns c
+           where c.table_schema = 'public' and c.column_name = 'created_at' and c.table_name in ('accounts', 'clients', 'vouchers', 'bills', 'voucher_templates', 'raw_materials', 'raw_material_entries', 'products', 'assembly_items', 'production_entries', 'invoices', 'invoice_items', 'period_closings', 'settings')
+             and not exists (select 1 from information_schema.columns u
+                             where u.table_schema = 'public' and u.table_name = c.table_name and u.column_name = 'updated_at') loop
+    execute format('alter table public.%I add column updated_at timestamptz', t);
+    execute format('update public.%I set updated_at = coalesce(created_at, now())', t);
+    execute format('alter table public.%I alter column updated_at set default now(), alter column updated_at set not null', t);
+  end loop;
+end $$;
+
 alter table public.accounts add column if not exists code text;
 alter table public.accounts add column if not exists description text;
 alter table public.accounts add column if not exists created_at timestamptz not null default now();

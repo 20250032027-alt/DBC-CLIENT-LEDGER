@@ -8,7 +8,7 @@ import {
   voucherTotals, postedOnly, buildLedger, buildFinancialSections, foldBillingIntoSections,
   excludeClosingEntries, canonicalEntries, findAccount, coaTypeToSection, subsidiaryKind,
   buildSubsidiaryLedger, buildAging, isoDate, todayLocal, nextVoucherNumber, nextBillNumber,
-  findDuplicateAccount, duplicateAccountGroups, voucherContentKey, voucherLock, checkVoucherPassword,
+  findInvoiceVoucher, findDuplicateAccount, duplicateAccountGroups, voucherContentKey, voucherLock, checkVoucherPassword,
   hashSecret, formatTin, normalizeTin, buildDataSummary,
 } from '../src/utils.js'
 
@@ -139,6 +139,23 @@ describe('invoices in the reports', () => {
   test('an invoice whose voucher carries its number is not counted again', () => {
     const s = foldBillingIntoSections(empty(), [{ number: 'INV 1', total: 1000, status: 'unpaid' }], [{ reference: 'INV 1' }])
     assert.deepEqual(s, empty())
+  })
+})
+
+describe("finding an invoice's own voucher", () => {
+  const bill = { number: 'INV 1', clientName: 'ABC', date: '2026-03-01', total: 1120 }
+  const entries = [dr('Accounts Receivable', 1120), cr('Sales Revenue', 1120)]
+  test('by its number, but never the collection voucher', () => {
+    const own = { reference: 'INV 1', memo: 'Invoice INV 1 — ABC' }
+    const paid = { reference: 'INV 1', memo: 'Collection for INV 1 — ABC' }
+    assert.equal(findInvoiceVoucher(bill, [paid, own]), own)
+    assert.equal(findInvoiceVoucher(bill, [paid]), undefined)
+  })
+  test('older ones by memo, date and amount together', () => {
+    const old = { reference: null, memo: 'Invoice (pending #) — ABC', date: '2026-03-01', entries }
+    assert.equal(findInvoiceVoucher(bill, [old]), old)
+    assert.equal(findInvoiceVoucher({ ...bill, total: 1000 }, [old]), undefined)
+    assert.equal(findInvoiceVoucher({ ...bill, date: '2026-03-02' }, [old]), undefined)
   })
 })
 
