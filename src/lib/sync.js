@@ -23,8 +23,13 @@ const TABLES = {
   periodClosings: { remote: 'period_closings', pk: 'id', toDb },
 }
 
-let syncing = false
-let rescued = false // resendStranded has run for this account since the app opened
+// The pass running now: { uid, promise, again }, or null.
+let current = null
+const rescuedFor = new Set() // accounts resendStranded has run for since they were opened
+// "uid:table" for every table fully downloaded since this account was opened. Lets the
+// store tell "this account has no settings" from "we couldn't look".
+const downloaded = new Set()
+export const hasDownloaded = (table, uid) => downloaded.has(`${uid}:${table}`)
 let userId = null
 const listeners = new Set()
 function emitStatus(status) { for (const l of listeners) l(status) }
@@ -58,14 +63,14 @@ export async function queueWrite(table, op, record, { silent = false, deferSync 
 
 // ---- pull: fetch remote state, merge with last-write-wins ----
 
-async function pullTable(table) {
+async function pullTable(table, uid) {
   const cfg = TABLES[table]
   // Scoped to the account being synced — not just "everything I'm allowed
   // to see." For a normal user those are the same thing (database security
   // only returns their own rows). But the admin account is allowed to see
   // EVERY client's rows, so without this filter, opening one client in
   // Manage Ledger downloaded all clients' records into one merged ledger.
-  const { data, error } = await supabase.from(cfg.remote).select('*').eq('user_id', userId)
+  const { data, error } = await supabase.from(cfg.remote).select('*').eq('user_id', uid)
   if (error) throw error
 
   for (const row of data) {
@@ -98,7 +103,7 @@ async function pullTable(table) {
   // Only this account's cached rows are checked — other accounts' cached
   // rows on this device (e.g. a different client the admin viewed earlier)
   // were never part of this download, so their absence here means nothing.
-  const localRows = await db[table].where('userId').equals(userId).toArray()
+  const localRows = await db[table].where('userId').equals(uid).toArray()
   for (const row of localRows) {
     const pkVal = row[cfg.pk]
     if (!remoteIds.has(pkVal) && !row._dirty) {
@@ -113,15 +118,15 @@ async function pullTable(table) {
 // it again, even after the database was fixed, so it existed on one device
 // only. Once each time the app opens, those records go back in the queue.
 // If the database still refuses them, they simply stay as they were.
-async function resendStranded(tables) {
-  const queued = new Set((await db.outbox.where('userId').equals(userId).toArray()).map(e => `${e.table}:${e.recordId}`))
+async function resendStranded(tables, uid) {
+  const queued = new Set((await db.outbox.where('userId').equals(uid).toArray()).map(e => `${e.table}:${e.recordId}`))
   for (const table of tables) {
     const pk = TABLES[table].pk
-    const stuck = (await db[table].where('userId').equals(userId).toArray())
+    const stuck = (await db[table].where('userId').equals(uid).toArray())
       .filter(r => r._dirty && !queued.has(`${table}:${r[pk]}`))
     for (const r of stuck) {
       const op = r._deleted ? 'delete' : 'insert' // insert is an upsert, so it also covers a refused edit
-      await db.outbox.add({ table, recordId: r[pk], op, payload: r._deleted ? null : r, ts: new Date().toISOString(), userId })
+      await db.outbox.add({ table, recordId: r[pk], op, payload: r._deleted ? null : r, ts: new Date().toISOString(), userId: uid })
     }
   }
 }
@@ -164,8 +169,8 @@ function isPermanentError(error) {
   return !!(error && error.code && PERMANENT_ERROR_CODES.has(error.code))
 }
 
-async function pushOutbox() {
-  const entries = await db.outbox.where('userId').equals(userId).sortBy('seq')
+async function pushOutbox(uid) {
+  const entries = await db.outbox.where('userId').equals(uid).sortBy('seq')
   for (const entry of entries) {
     const cfg = TABLES[entry.table]
     try {
@@ -239,9 +244,29 @@ async function pushOutbox() {
   }
 }
 
+// Resolves once a full pass for the account now open has finished. The admin
+// can switch clients while the previous one is still syncing; this used to
+// return at once in that case, and the store took "nothing downloaded" to
+// mean "new account" and saved blank settings over the client's real ones.
 export async function syncNow() {
-  if (!userId || syncing || !navigator.onLine) return
-  syncing = true
+  if (!userId || !navigator.onLine) return
+  if (current && current.uid !== userId) {
+    await current.promise
+    return syncNow()
+  }
+  if (current) { current.again = true; return current.promise }
+  const run = { uid: userId, again: false }
+  current = run
+  run.promise = (async () => {
+    try {
+      // Anything saved while a pass was running goes out in one more pass.
+      do { run.again = false; await syncPass(run.uid) } while (run.again && run.uid === userId && navigator.onLine)
+    } finally { current = null }
+  })()
+  return run.promise
+}
+
+async function syncPass(uid) {
   emitStatus('syncing')
   let hadError = false
   // Each table pulled independently — a hiccup on one table (a
@@ -252,10 +277,12 @@ export async function syncNow() {
   // alike, every 30 seconds, until that one table recovered.
   const pulled = []
   for (const table of Object.keys(TABLES)) {
+    if (uid !== userId) return // another account was opened: stop here, it's next
     if (missingTables.has(table)) continue
     try {
-      await pullTable(table)
+      await pullTable(table, uid)
       pulled.push(table)
+      downloaded.add(`${uid}:${table}`)
     } catch (e) {
       if (isMissingTable(e)) {
         missingTables.add(table)
@@ -268,19 +295,19 @@ export async function syncNow() {
   }
   try {
     // Only after a clean download, so a newer copy from another device wins.
-    if (!rescued && !hadError) { rescued = true; await resendStranded(pulled) }
-    await pushOutbox()
+    if (!rescuedFor.has(uid) && !hadError) { rescuedFor.add(uid); await resendStranded(pulled, uid) }
+    await pushOutbox(uid)
   } catch (e) {
     hadError = true
     console.error('Sync: push failed, will retry:', e.message)
   }
   emitStatus(hadError ? 'error' : 'idle')
-  syncing = false
 }
 
 let intervalHandle = null
 export function initSync(uid) {
-  if (userId !== uid) rescued = false
+  downloaded.clear() // must be seen again for the account being opened
+  rescuedFor.clear()
   userId = uid
   window.addEventListener('online', syncNow)
   if (!intervalHandle) intervalHandle = setInterval(syncNow, 30000)
