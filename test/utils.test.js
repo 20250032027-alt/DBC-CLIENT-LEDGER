@@ -8,7 +8,7 @@ import {
   voucherTotals, postedOnly, buildLedger, buildFinancialSections, foldBillingIntoSections,
   excludeClosingEntries, canonicalEntries, findAccount, coaTypeToSection, subsidiaryKind,
   buildSubsidiaryLedger, buildAging, isoDate, todayLocal, nextVoucherNumber, nextBillNumber,
-  importRowAmounts, isInputVatAccount, vatInside, htmlSafe, deletionLock, salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
+  importRowAmounts, isInputVatAccount, isImportVatAccount, vatInside, htmlSafe, deletionLock, salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
   findInvoiceVoucher, findDuplicateAccount, duplicateAccountGroups, voucherContentKey, voucherLock, checkVoucherPassword,
   hashSecret, formatTin, normalizeTin, buildDataSummary,
 } from '../src/utils.js'
@@ -470,22 +470,27 @@ describe('Bulk Import: the Vat column', () => {
   const row = { debitAmount: 1120, vat: 120, cash: 1000 }
   const balanced = a => Math.abs(a.debit + a.taxDebit - a.taxCredit - a.credit) < 0.005
   test('disbursement with Input VAT: claimed back, and the full amount leaves cash', () => {
-    assert.deepEqual(importRowAmounts({ ...row, isDisbursement: true, claimsInputVat: true }), { debit: 1000, taxDebit: 120, taxCredit: 0, credit: 1120 })
+    assert.deepEqual(importRowAmounts({ ...row, isDisbursement: true, isVat: true }), { debit: 1000, taxDebit: 120, taxCredit: 0, credit: 1120 })
   })
   test('disbursement with a withholding account: held back, as before', () => {
     assert.deepEqual(importRowAmounts({ ...row, isDisbursement: true }), { debit: 1120, taxDebit: 0, taxCredit: 120, credit: 1000 })
   })
-  test('receipts are unchanged', () => {
-    assert.deepEqual(importRowAmounts({ ...row, isDisbursement: false, claimsInputVat: true }), { debit: 1000, taxDebit: 120, taxCredit: 0, credit: 1120 })
+  test('receipt with VAT Payable: adds to the VAT owed, and the full amount enters cash', () => {
+    assert.deepEqual(importRowAmounts({ ...row, isDisbursement: false, isVat: true }), { debit: 1120, taxDebit: 0, taxCredit: 120, credit: 1000 })
+  })
+  test('receipt with a withholding account: held back by the customer, as before', () => {
+    assert.deepEqual(importRowAmounts({ ...row, isDisbursement: false }), { debit: 1000, taxDebit: 120, taxCredit: 0, credit: 1120 })
   })
   test('rows without Vat, and centavos, still balance', () => {
-    assert.deepEqual(importRowAmounts({ debitAmount: 500, cash: 500, isDisbursement: true, claimsInputVat: true }), { debit: 500, taxDebit: 0, taxCredit: 0, credit: 500 })
-    assert.ok(balanced(importRowAmounts({ debitAmount: 2364.83, vat: 283.78, cash: 2081.05, isDisbursement: true, claimsInputVat: true })))
+    assert.deepEqual(importRowAmounts({ debitAmount: 500, cash: 500, isDisbursement: true, isVat: true }), { debit: 500, taxDebit: 0, taxCredit: 0, credit: 500 })
+    assert.ok(balanced(importRowAmounts({ debitAmount: 2364.83, vat: 283.78, cash: 2081.05, isDisbursement: true, isVat: true })))
   })
   test('Input VAT is recognised by name and type', () => {
     const chart = [{ name: 'Input VAT', type: 'asset' }, { name: 'VAT Payable', type: 'liability' }]
     assert.equal(isInputVatAccount(chart, 'input vat'), true)
     assert.equal(isInputVatAccount(chart, 'VAT Payable'), false)
     assert.equal(isInputVatAccount(chart, ''), false)
+    assert.deepEqual([true, false].map(d => isImportVatAccount(chart, 'VAT Payable', d)), [false, true])
+    assert.deepEqual([true, false].map(d => isImportVatAccount(chart, 'Input VAT', d)), [true, false])
   })
 })

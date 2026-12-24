@@ -458,20 +458,30 @@ export function vatInside(total, settings) {
 }
 // How one Bulk Import row is split. "Vat" means one of two things, decided by
 // the account chosen for it:
-// - Input VAT (an asset): VAT a supplier charged us, which we claim back. The
-//   full amount leaves cash, and the expense is what's left after the VAT.
-//   1,120 with 120 Vat = Dr expense 1,000, Dr Input VAT 120, Cr cash 1,120.
-// - Anything else (e.g. Withholding Tax Payable): tax held back, so only the
+// - VAT that's part of the price. The full amount moves through cash, and the
+//   expense or sale is what's left after the VAT.
+//   Paying 1,120:   Dr expense 1,000, Dr Input VAT 120, Cr cash 1,120.
+//   Receiving 1,120: Dr cash 1,120, Cr sales 1,000, Cr VAT Payable 120.
+// - Anything else (e.g. a withholding account): tax held back, so only the
 //   rest of the money moves.
-export function importRowAmounts({ isDisbursement, debitAmount = 0, vat = 0, cash = 0, claimsInputVat = false }) {
+export function importRowAmounts({ isDisbursement, debitAmount = 0, vat = 0, cash = 0, isVat = false }) {
   const cents = x => Math.round((x || 0) * 100) / 100
-  if (isDisbursement && claimsInputVat && vat > 0) {
+  if (isVat && vat > 0) {
     const gross = debitAmount || cents(cash + vat)
-    return { debit: Math.max(cents(gross - vat), 0), taxDebit: vat, taxCredit: 0, credit: gross }
+    const net = Math.max(cents(gross - vat), 0)
+    return isDisbursement
+      ? { debit: net, taxDebit: vat, taxCredit: 0, credit: gross }
+      : { debit: gross, taxDebit: 0, taxCredit: vat, credit: net }
   }
   return isDisbursement
     ? { debit: debitAmount, taxDebit: 0, taxCredit: vat, credit: cash }
     : { debit: cash, taxDebit: vat, taxCredit: 0, credit: debitAmount }
+}
+// The account that makes a Vat column mean VAT: Input VAT when paying, VAT
+// Payable (or "Output VAT") when receiving.
+export function isImportVatAccount(accounts, name, isDisbursement) {
+  if (isDisbursement) return isInputVatAccount(accounts, name)
+  return findAccount(accounts, name)?.type === 'liability' && /\bvat\b|output\s*tax/i.test(name || '')
 }
 export function isInputVatAccount(accounts, name) {
   return findAccount(accounts, name)?.type === 'asset' && /input\s*(vat|tax)|vat\s*input/i.test(name || '')

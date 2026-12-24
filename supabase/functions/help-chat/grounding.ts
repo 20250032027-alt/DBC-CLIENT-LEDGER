@@ -87,8 +87,12 @@ the one concept almost every question eventually comes back to.
 - **Vat column, Disbursement Journal**: goes to **Input VAT** by default (tax
   claimed back). 1,120 with 120 Vat becomes 1,000 expense, 120 Input VAT and
   1,120 out of cash. If a withholding account is picked instead, it's treated
-  as tax held back: 1,120 expense, 120 owed, 1,000 out of cash. Vouchers
-  imported before this change keep their original entries
+  as tax held back: 1,120 expense, 120 owed, 1,000 out of cash
+- **Vat column, Receipt Journal**: goes to **VAT Payable** by default (tax
+  owed). 1,120 with 120 Vat becomes a 1,000 sale, 120 VAT Payable and 1,120
+  into cash. With a withholding receivable account picked instead, it's tax
+  held back by the customer: 1,120 sale, 1,000 into cash
+- Vouchers imported before these changes keep their original entries
 
 # No duplicate accounts
 
