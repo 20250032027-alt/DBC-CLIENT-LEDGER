@@ -334,7 +334,9 @@ Credit), and one or more products with quantity and an optional amount
 override (otherwise revenue is quantity × the product's price). Editing
 or deleting an invoice is password-gated and updates the books too. Creating an invoice
 auto-posts a voucher (Dr Cash for Cash, Dr Accounts Receivable for
-Credit; Cr Sales Revenue) — same "auto-posts to the books" pattern as
+Credit; Cr Sales Revenue). For a VAT business, prices on this page
+**include VAT**: 1,120 is recorded as 1,000 Sales Revenue and 120 VAT
+Payable. Percentage tax isn't taken out or recorded here. Same "auto-posts to the books" pattern as
 Billing. Sales does not itself reduce Product stock — only Production
 adds to it in this app; there's no automatic stock deduction on a sale.
 

@@ -8,7 +8,7 @@ import {
   voucherTotals, postedOnly, buildLedger, buildFinancialSections, foldBillingIntoSections,
   excludeClosingEntries, canonicalEntries, findAccount, coaTypeToSection, subsidiaryKind,
   buildSubsidiaryLedger, buildAging, isoDate, todayLocal, nextVoucherNumber, nextBillNumber,
-  htmlSafe, deletionLock, salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
+  vatInside, htmlSafe, deletionLock, salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
   findInvoiceVoucher, findDuplicateAccount, duplicateAccountGroups, voucherContentKey, voucherLock, checkVoucherPassword,
   hashSecret, formatTin, normalizeTin, buildDataSummary,
 } from '../src/utils.js'
@@ -457,4 +457,11 @@ describe("restoring another account's backup", () => {
     assert.equal((await adoptBackup(backup(''), { clients: [{ id: 'c1' }] }, 'A')).foreign, false)
     assert.equal((await adoptBackup(backup(''), { clients: [{ id: 'zz' }] }, 'A')).foreign, true)
   })
+})
+
+test('Sales prices include VAT, so it is taken out of the total', () => {
+  assert.equal(vatInside(1120, { taxScheme: 'vat', vatRate: 12 }), 120)
+  assert.equal(vatInside(100, { taxScheme: 'vat', vatRate: 12 }), 10.71) // 89.29 + 10.71
+  assert.equal(vatInside(1120, { taxScheme: 'vat', vatRate: 0 }), 0)
+  assert.equal(vatInside(1120, { taxScheme: 'percentage', vatRate: 12 }), 0)
 })

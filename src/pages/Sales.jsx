@@ -1,6 +1,6 @@
 import { useState, useMemo, Fragment } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, verifySecret, todayLocal } from '../utils'
+import { fmt, verifySecret, todayLocal, vatInside } from '../utils'
 import { Plus, X, Pencil, Trash2, Search, ChevronDown, ChevronRight, Lock } from 'lucide-react'
 
 const CHANNELS = ['Shopee', 'Direct', 'Export', 'Other']
@@ -17,7 +17,7 @@ function normalizeClient(name) {
   return name.trim().replace(/\w\S*/g, w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
 }
 
-function InvoiceModal({ invoice, items, products, knownClients, onClose, onSave }) {
+function InvoiceModal({ settings, invoice, items, products, knownClients, onClose, onSave }) {
   const [form, setForm] = useState(invoice
     ? { referenceNo: invoice.referenceNo || '', client: invoice.client || '', date: invoice.date, channel: invoice.channel, paymentType: invoice.paymentType, notes: invoice.notes || '' }
     : { referenceNo: '', client: '', date: today(), channel: 'Direct', paymentType: 'Cash', notes: '' })
@@ -129,8 +129,13 @@ function InvoiceModal({ invoice, items, products, knownClients, onClose, onSave 
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', fontSize: 14, fontWeight: 700, marginTop: 10 }}>
-          Total: {fmt(total)}
+          Total: {fmt(total, settings.currency)}
         </div>
+        {vatInside(total, settings) > 0 && (
+          <div style={{ textAlign: 'right', fontSize: 12, color: 'var(--text-3)', marginTop: 2 }}>
+            Prices include VAT: {fmt(vatInside(total, settings), settings.currency)} of this goes to VAT Payable
+          </div>
+        )}
 
         {error && <div style={{ fontSize: 12, color: 'var(--red)', marginTop: 8 }}>{error}</div>}
         <div className="modal-footer">
@@ -272,7 +277,7 @@ export default function Sales() {
         <>
           <div style={{ display: 'flex', gap: 12, marginBottom: 16, flexWrap: 'wrap' }}>
             {[
-              { label: 'Total Revenue', value: totalRevenue },
+              { label: 'Total Sales', value: totalRevenue },
               { label: 'Cash', value: cashRevenue },
               { label: 'Credit (unpaid)', value: creditRevenue },
             ].map(c => (
@@ -304,8 +309,8 @@ export default function Sales() {
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
                 <thead>
                   <tr style={{ borderBottom: '2px solid var(--border2)' }}>
-                    {['', 'Date', 'Client', 'Reference', 'Items', 'Payment', 'Revenue', ''].map(h => (
-                      <th key={h} style={{ textAlign: h === 'Revenue' ? 'right' : 'left', padding: '8px', fontSize: 11, textTransform: 'uppercase', color: 'var(--text-3)' }}>{h}</th>
+                    {['', 'Date', 'Client', 'Reference', 'Items', 'Payment', 'Total', ''].map(h => (
+                      <th key={h} style={{ textAlign: h === 'Total' ? 'right' : 'left', padding: '8px', fontSize: 11, textTransform: 'uppercase', color: 'var(--text-3)' }}>{h}</th>
                     ))}
                   </tr>
                 </thead>
@@ -360,7 +365,7 @@ export default function Sales() {
       )}
 
       {formModal && (
-        <InvoiceModal
+        <InvoiceModal settings={settings}
           invoice={formModal === 'new' ? null : formModal}
           items={formModal === 'new' ? null : (itemsByInvoice[formModal.id] || [])}
           products={products}
