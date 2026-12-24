@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { useStore } from '../store/useStore.jsx'
 import { useTheme } from '../lib/theme.jsx'
-import { fmt, fmtDate, postedOnly } from '../utils'
+import { fmt, fmtDate, postedOnly, incomeFor, isoDate } from '../utils'
 import {
   Users, FileText, Receipt, TrendingUp, TrendingDown,
   ArrowUpRight, ArrowDownRight, Circle, RefreshCw,
@@ -51,7 +51,7 @@ const CustomTooltip = ({ active, payload, label }) => {
 }
 
 export default function Dashboard() {
-  const { clients, vouchers: allVouchers, bills, settings, refresh, loading } = useStore()
+  const { clients, vouchers: allVouchers, accounts, bills, periodClosings, settings, refresh, loading } = useStore()
   const vouchers = postedOnly(allVouchers)
   const cur = settings.currency
   const { theme } = useTheme()
@@ -65,57 +65,19 @@ export default function Dashboard() {
     return () => window.removeEventListener('focus', onFocus)
   }, [refresh])
 
-  // ── Helpers (same logic as CashFlow.jsx) ────────────────────
-  function isCashAccount(name = '') {
-    const a = name.toLowerCase()
-    return a.includes('cash') || a.includes('bank')
-  }
-  function cashDelta(entries = []) {
-    return entries
-      .filter(e => isCashAccount(e.account))
-      .reduce((s, e) => s + parseFloat(e.debit || 0) - parseFloat(e.credit || 0), 0)
-  }
-
-  // ── Revenue: all bills (accrual) ────────────────────────────
-  const totalRevenue = bills.reduce((s, b) => s + parseFloat(b.total || 0), 0)
+  // Same figures as the Income Statement in Financial Reports.
+  const books = { vouchers, accounts, bills, periodClosings }
+  const income = incomeFor(books)
   const totalPaid = bills.filter(b => b.status === 'paid').reduce((s, b) => s + parseFloat(b.total || 0), 0)
   const totalUnpaid = bills.filter(b => b.status !== 'paid').reduce((s, b) => s + parseFloat(b.total || 0), 0)
 
-  // ── Expenses: credit-side of cash/bank movements (cash out) ─
-  // Same as CashFlow: a voucher moves money out when its cash/bank entries
-  // are net credit (cash decreases). This matches what CashFlow shows.
-  const cashOutVouchers = vouchers.filter(v => cashDelta(v.entries) < 0)
-  const totalExpenses = cashOutVouchers
-    .reduce((s, v) => s + Math.abs(cashDelta(v.entries)), 0)
-
-  // ── Net position ─────────────────────────────────────────────
-  const netPosition = totalPaid - totalExpenses
-
-  // ── Chart: last 6 months using voucher date field ────────────
   const months = []
   for (let i = 5; i >= 0; i--) {
-    const d = new Date()
-    d.setDate(1)
-    d.setMonth(d.getMonth() - i)
-    const label = d.toLocaleString('en', { month: 'short' })
-    const yr = d.getFullYear()
-    const mo = String(d.getMonth() + 1).padStart(2, '0')
-    const monthPrefix = `${yr}-${mo}`
-
-    const rev = bills.filter(b => {
-      const ds = b.date || (b.createdAt ? b.createdAt.slice(0, 7) : '')
-      return ds.startsWith(monthPrefix) && b.status === 'paid'
-    }).reduce((s, b) => s + parseFloat(b.total || 0), 0)
-
-    const exp = vouchers.filter(v => {
-      const ds = v.date || (v.createdAt ? v.createdAt.slice(0, 7) : '')
-      return ds.startsWith(monthPrefix)
-    }).reduce((s, v) => {
-      const delta = cashDelta(v.entries)
-      return delta < 0 ? s + Math.abs(delta) : s
-    }, 0)
-
-    months.push({ label, revenue: rev, expenses: exp })
+    const now = new Date()
+    const y = now.getFullYear(), m = now.getMonth() - i
+    // Undated vouchers belong to no month, so they're only in the totals.
+    const { revenue, expenses } = incomeFor({ ...books, vouchers: vouchers.filter(v => v.date), bills: bills.filter(b => b.date), from: isoDate(y, m, 1), to: isoDate(y, m + 1, 0) })
+    months.push({ label: new Date(y, m, 1).toLocaleString('en', { month: 'short' }), revenue, expenses })
   }
 
   const recentBills = [...bills].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 5)
@@ -140,9 +102,9 @@ export default function Dashboard() {
 
       <div className="stat-grid">
         <StatCard label="Total Clients" value={clients.length} icon={Users} />
-        <StatCard label="Billed Revenue" value={fmt(totalRevenue, cur)} icon={TrendingUp} changeDir="up" />
-        <StatCard label="Cash Out" value={fmt(totalExpenses, cur)} icon={TrendingDown} changeDir="down" />
-        <StatCard label="Outstanding" value={fmt(totalUnpaid, cur)} icon={Receipt} />
+        <StatCard label="Revenue" value={fmt(income.revenue, cur)} icon={TrendingUp} changeDir="up" />
+        <StatCard label="Expenses" value={fmt(income.expenses, cur)} icon={TrendingDown} changeDir="down" />
+        <StatCard label="Unpaid Invoices" value={fmt(totalUnpaid, cur)} icon={Receipt} />
       </div>
 
       <div className="two-col" style={{ marginBottom: 16 }}>
@@ -222,7 +184,7 @@ export default function Dashboard() {
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {[...vouchers].reverse().slice(0, 4).map(v => (
+              {[...vouchers].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.createdAt || '').localeCompare(a.createdAt || '')).slice(0, 4).map(v => (
                 <div key={v.id} style={{
                   display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                   padding: '8px 0', borderBottom: '1px solid var(--border)',
@@ -250,7 +212,7 @@ export default function Dashboard() {
               { label: 'Paid Invoices', val: bills.filter(b => b.status === 'paid').length },
               { label: 'Overdue Invoices', val: bills.filter(b => b.status === 'overdue').length },
               { label: 'Collected', val: fmt(totalPaid, cur), color: 'var(--green)' },
-              { label: 'Net Position', val: fmt(netPosition, cur), color: netPosition >= 0 ? 'var(--green)' : 'var(--red)', bold: true },
+              { label: 'Net Income', val: fmt(income.net, cur), color: income.net >= 0 ? 'var(--green)' : 'var(--red)', bold: true },
             ].map(r => (
               <div key={r.label} style={{
                 display: 'flex', justifyContent: 'space-between',

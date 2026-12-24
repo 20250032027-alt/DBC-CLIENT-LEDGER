@@ -213,7 +213,8 @@ vouchers.
 
 ## Dashboard
 The landing page — revenue vs. expenses chart, recent invoices, recent
-vouchers, and an overall summary at a glance.
+vouchers, and an overall summary at a glance. Revenue, Expenses and Net
+Income are the same figures as the Income Statement.
 
 # Closing Books (Accounting section of the sidebar)
 
@@ -253,7 +254,9 @@ current scheme (VAT or Percentage Tax).
 
 ## Tax Return
 Helps prepare the actual tax return based on posted vouchers and the
-selected tax scheme.
+selected tax scheme. Gross Sales is every revenue account except the exempt
+ones. Paying the BIR (or offsetting Input VAT) doesn't lower the tax due,
+because it settles a tax already counted; a sales return does.
 
 ## EWT Report — two tabs, two different directions of tax
 
@@ -286,6 +289,11 @@ to "Accounts Receivable" and the first account with "Service" in its name,
 or the first revenue account if none matches) — these can be changed per
 invoice. Invoice status is Unpaid, Paid, or Overdue. Marking an invoice
 paid asks which cash/bank account received the payment.
+
+An invoice posts its own voucher: Dr Accounts Receivable for the total, Cr
+revenue for the amount before tax, Cr VAT Payable (or Percentage Tax Payable)
+for the tax. Editing the invoice updates that voucher, and deleting it removes
+its vouchers, unless they're in a closed period.
 
 # Inventory & Production (Raw Materials, Product Assembly, Production, Sales)
 
@@ -322,7 +330,7 @@ production entry also reverses the raw material it consumed.
 Multi-line invoices — client, date, channel, payment type (Cash or
 Credit), and one or more products with quantity and an optional amount
 override (otherwise revenue is quantity × the product's price). Editing
-or deleting an invoice is password-gated. Creating an invoice
+or deleting an invoice is password-gated and updates the books too. Creating an invoice
 auto-posts a voucher (Dr Cash for Cash, Dr Accounts Receivable for
 Credit; Cr Sales Revenue) — same "auto-posts to the books" pattern as
 Billing. Sales does not itself reduce Product stock — only Production

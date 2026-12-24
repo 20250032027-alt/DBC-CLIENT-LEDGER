@@ -290,13 +290,19 @@ export const VOUCHER_TITLE = {
   'cash disbursement': 'DISBURSEMENT JOURNAL', expense: 'CASH VOUCHER', adjustment: 'JOURNAL VOUCHER',
 }
 
+// One past the highest number in use. It used to count the vouchers instead,
+// so deleting one made the next number a repeat of an existing one.
+function nextInSeries(start, records) {
+  const used = records.map(r => String(r.number || '')).filter(n => n.startsWith(start)).map(n => parseInt(n.slice(start.length), 10) || 0)
+  return start + String(used.reduce((a, b) => Math.max(a, b), 0) + 1).padStart(3, '0')
+}
+
 // Resets each calendar year, per type — e.g. the 28th expense (Cash Voucher)
 // created in 2026 becomes "CV 2026-028".
 export function nextVoucherNumber(type, date, existingVouchers) {
   const year = (date || new Date().toISOString()).slice(0, 4)
   const prefix = VOUCHER_PREFIX[type] || 'GJ'
-  const count = existingVouchers.filter(v => v.type === type && (v.number || '').includes(` ${year}-`)).length
-  return `${prefix} ${year}-${String(count + 1).padStart(3, '0')}`
+  return nextInSeries(`${prefix} ${year}-`, existingVouchers)
 }
 
 // ── Shared financial-statement calculation ──
@@ -418,22 +424,111 @@ export function foldBillingIntoSections(sections, bills, vouchers) {
 // The voucher that recorded a Billing invoice, or undefined. Matched by the
 // invoice number; older ones carry no number, so those are matched by the
 // "pending #" memo Billing gave them plus the same date, client and amount.
+export function isCollectionVoucher(v, bill) {
+  return !!bill.number && v.reference === bill.number && (v.memo || '').startsWith('Collection for ')
+}
+// The entry a Billing invoice posts: the customer owes the full amount, the
+// sale is income, and the tax on it is owed to the BIR, not earned.
+export function invoiceEntries(bill, { receivable, revenue, taxAccount }) {
+  const cents = x => Math.round((parseFloat(x) || 0) * 100) / 100
+  const total = cents(bill.total), tax = Math.min(Math.max(cents(bill.tax), 0), total), who = bill.clientName || ''
+  return [
+    { account: receivable, description: `Receivable from ${who}`, debit: total, credit: 0, clientId: bill.clientId || '', ...(bill.dueDate ? { dueDate: bill.dueDate } : {}) },
+    { account: revenue, description: 'Revenue for invoice', debit: 0, credit: cents(total - tax) },
+    ...(tax ? [{ account: taxAccount, description: 'Tax on invoice', debit: 0, credit: tax }] : []),
+  ]
+}
 export function findInvoiceVoucher(bill, vouchers = []) {
   const receivable = v => (v.entries || []).some(e => Math.abs(parseFloat(e.debit || 0) - parseFloat(bill.total || 0)) < 0.005)
   return vouchers.find(v => bill.number && v.reference === bill.number && !(v.memo || '').startsWith('Collection for '))
     || vouchers.find(v => !v.reference && v.memo === `Invoice (pending #) — ${bill.clientName || ''}` && v.date === bill.date && receivable(v))
 }
 
+// Revenue and expenses for a period, exactly as the Income Statement shows
+// them: posted only, closing entries left out, older invoices folded in.
+export function incomeFor({ vouchers = [], accounts = [], bills = [], periodClosings = [], from = null, to = null }) {
+  const within = date => (!from || !date || date >= from) && (!to || !date || date <= to)
+  const posted = postedOnly(vouchers)
+  const active = excludeClosingEntries(posted, periodClosings).filter(v => within(v.date))
+  const s = foldBillingIntoSections(buildFinancialSections(buildLedger(active), accounts, active), bills.filter(b => within(b.date)), posted)
+  const sum = rows => rows.reduce((t, r) => t + r.amount, 0)
+  return { revenue: sum(s.revenue), expenses: sum(s.expenses), net: sum(s.revenue) - sum(s.expenses) }
+}
+
+// Is this account money on hand? The chart decides by type, so "Bank Charges"
+// (an expense) or "Bank Loan" (a liability) isn't counted as cash. A name
+// that's not in the chart falls back to its wording.
+export function isCashAccount(name, accounts = []) {
+  if (!/cash|bank/i.test(name || '')) return false
+  const account = findAccount(accounts, name)
+  return account ? account.type === 'asset' : !/charge|fee|loan|expense|payable/i.test(name)
+}
+
+// ── Sales tax for a period (Tax Report and Tax Return) ──
+// VAT-exempt sales get their own accounts and carry no tax.
+export const SPECIAL_SALES_ACCOUNTS = [
+  { key: 'exempt', name: 'Sales Revenue - Exempt', label: 'Exempt Sales' },
+  { key: 'seniorCitizen', name: 'Sales Revenue - Senior Citizen Discount', label: 'Senior Citizen Discount' },
+]
+export const salesTaxAccount = scheme => (scheme === 'percentage' ? 'Percentage Tax Payable' : 'VAT Payable')
+
+// Paying the BIR, or offsetting Input VAT against VAT Payable, clears a tax
+// that was already due. It isn't a reduction of this period's tax. A sales
+// return (touches revenue) or a corrected accrual (credits an expense) is.
+export function isTaxSettlement(voucher, taxAccount, accounts = []) {
+  const key = accountKey(taxAccount)
+  let taxDebit = 0
+  for (const e of voucher.entries || []) {
+    const net = (parseFloat(e.debit) || 0) - (parseFloat(e.credit) || 0)
+    if (accountKey(e.account) === key) { taxDebit += net; continue }
+    const type = findAccount(accounts, e.account)?.type
+    if (type === 'revenue' || (type === 'expense' && net < 0)) return false
+  }
+  return taxDebit > 0.005
+}
+
+// vouchers: posted, for the period, closing entries already left out.
+export function salesTaxSummary({ vouchers = [], accounts = [], scheme = 'vat' }) {
+  const taxAccount = salesTaxAccount(scheme)
+  const counted = vouchers.filter(v => !isTaxSettlement(v, taxAccount, accounts))
+  const net = {} // credit minus debit, per account
+  for (const [key, t] of Object.entries(buildLedger(counted))) net[key] = t.credit - t.debit
+  const cents = x => Math.round((x || 0) * 100) / 100
+  const special = new Set(SPECIAL_SALES_ACCOUNTS.map(s => accountKey(s.name)))
+  const sales = accounts.filter(a => a.type === 'revenue' && !special.has(accountKey(a.name)) && net[accountKey(a.name)])
+    .map(a => ({ name: a.name, amount: cents(net[accountKey(a.name)]) }))
+  const taxDue = cents(net[accountKey(taxAccount)])
+  const inputTax = scheme === 'percentage' ? 0 : cents(-(net['input vat'] || 0))
+  return {
+    taxAccount, counted, sales, grossSales: cents(sales.reduce((t, r) => t + r.amount, 0)),
+    special: Object.fromEntries(SPECIAL_SALES_ACCOUNTS.map(s => [s.key, cents(net[accountKey(s.name)])])),
+    taxDue, inputTax, netTaxDue: cents(taxDue - inputTax),
+  }
+}
+
+// What a withholding was taken from. Usually the expense (or income) in the
+// same voucher; when there is none, e.g. paying off Accounts Payable or buying
+// equipment, the other non-tax lines on that side. 0 = can't tell.
+export function withholdingBase(voucher, side, accounts = []) {
+  const sign = side === 'payable' ? 1 : -1, wanted = side === 'payable' ? 'expense' : 'revenue'
+  let direct = 0, other = 0
+  for (const e of voucher.entries || []) {
+    const amount = sign * ((parseFloat(e.debit) || 0) - (parseFloat(e.credit) || 0))
+    const type = findAccount(accounts, e.account)?.type
+    if (type === wanted) direct += amount
+    else if (amount > 0 && !/\bvat\b|\btax\b/i.test(e.account || '') && !isCashAccount(e.account, accounts)) other += amount
+  }
+  return Math.round(Math.max(direct > 0.005 ? direct : other, 0) * 100) / 100
+}
+
 export function nextBillNumber(date, existingBills) {
   const year = (date || new Date().toISOString()).slice(0, 4)
-  const count = existingBills.filter(b => (b.number || '').includes(` ${year}-`)).length
-  return `INV ${year}-${String(count + 1).padStart(3, '0')}`
+  return nextInSeries(`INV ${year}-`, existingBills)
 }
 
 export function nextPosSaleNumber(date, existingSales) {
   const year = (date || new Date().toISOString()).slice(0, 4)
-  const count = existingSales.filter(s => (s.number || '').includes(` ${year}-`)).length
-  return `POS ${year}-${String(count + 1).padStart(3, '0')}`
+  return nextInSeries(`POS ${year}-`, existingSales)
 }
 
 // ── Password hashing for the deletion password and Team Member passwords ──

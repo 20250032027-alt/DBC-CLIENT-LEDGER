@@ -1,24 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, postedOnly, normalizeTin, isoDate, excludeClosingEntries } from '../utils'
+import { fmt, postedOnly, normalizeTin, isoDate, excludeClosingEntries, salesTaxSummary } from '../utils'
 import { Printer } from 'lucide-react'
-
-// mode 'credit' sums credit-debit (liability/revenue convention, e.g. VAT
-// Payable, Sales Revenue). mode 'debit' sums debit-credit (asset convention,
-// e.g. Input VAT — purchases debit this account, increasing the credit
-// available against Output Tax).
-function accountTotal(vouchers, accountName, mode = 'credit') {
-  let total = 0
-  vouchers.forEach(v => {
-    ;(v.entries || []).forEach(e => {
-      if ((e.account || '').trim().toLowerCase() !== accountName.toLowerCase()) return
-      const debit = parseFloat(e.debit || 0)
-      const credit = parseFloat(e.credit || 0)
-      total += mode === 'debit' ? debit - credit : credit - debit
-    })
-  })
-  return total
-}
 
 function quarterRange(year, q) {
   const startMonth = (q - 1) * 3
@@ -93,7 +76,7 @@ function printTaxReturn({ settings, scheme, rate, from, to, grossSales, taxDue, 
 }
 
 export default function TaxReturn() {
-  const { vouchers: allVouchers, settings, periodClosings } = useStore()
+  const { vouchers: allVouchers, accounts, settings, periodClosings } = useStore()
   // Closing vouchers aren't transactions — leave them out of tax figures (see excludeClosingEntries in utils)
   const vouchers = excludeClosingEntries(postedOnly(allVouchers), periodClosings)
   const cur = settings.currency
@@ -104,7 +87,6 @@ export default function TaxReturn() {
 
   const scheme = settings.taxScheme === 'percentage' ? 'percentage' : 'vat'
   const rate = scheme === 'vat' ? (settings.vatRate ?? 12) : (settings.percentageTaxRate ?? 3)
-  const taxAccountName = scheme === 'vat' ? 'VAT Payable' : 'Percentage Tax Payable'
 
   const { from, to } = quarterRange(year, quarter)
 
@@ -114,15 +96,8 @@ export default function TaxReturn() {
     return true
   }), [vouchers, from, to])
 
-  const grossSales = useMemo(() => accountTotal(periodVouchers, 'Sales Revenue'), [periodVouchers])
-  const taxDue = useMemo(() => accountTotal(periodVouchers, taxAccountName), [periodVouchers, taxAccountName])
-  // Input tax only applies to VAT-registered filers — percentage tax has no
-  // input tax credit concept under BIR rules.
-  const inputTax = useMemo(
-    () => (scheme === 'vat' ? accountTotal(periodVouchers, 'Input VAT', 'debit') : 0),
-    [periodVouchers, scheme]
-  )
-  const netTaxDue = taxDue - inputTax
+  const { grossSales, sales, taxDue, inputTax, netTaxDue } = useMemo(
+    () => salesTaxSummary({ vouchers: periodVouchers, accounts, scheme }), [periodVouchers, accounts, scheme])
 
   const years = Array.from({ length: 5 }, (_, i) => now.getFullYear() - 2 + i)
 
@@ -180,6 +155,11 @@ export default function TaxReturn() {
         <Row label="Registration Type" value={scheme === 'vat' ? 'VAT-Registered' : 'Non-VAT (Percentage Tax)'} />
         <Row label="Tax Rate" value={`${rate}%`} />
         <Row label="Gross Sales / Receipts" value={fmt(grossSales, cur)} mono />
+        {sales.length > 1 && sales.map(r => (
+          <div key={r.name} style={{ display: 'flex', justifyContent: 'space-between', padding: '3px 0 3px 14px', fontSize: 12, color: 'var(--text-3)' }}>
+            <span>{r.name}</span><span style={{ fontFamily: 'var(--mono)' }}>{fmt(r.amount, cur)}</span>
+          </div>
+        ))}
         {scheme === 'vat' ? (
           <>
             <Row label="Output Tax Due" value={fmt(taxDue, cur)} mono />
@@ -195,6 +175,8 @@ export default function TaxReturn() {
           borderRadius: 'var(--radius-sm)', padding: '10px 12px', marginTop: 16, lineHeight: 1.7,
         }}>
           Computed from your posted vouchers — this is a prep aid, not an official BIR form.
+          Gross Sales is every revenue account except the exempt ones, so leave out anything that isn't a sale,
+          like bank interest. Tax you already paid for this quarter isn't deducted.
           {scheme === 'vat' ? ' Total Input Tax reflects amounts posted to the Input VAT account.' : ''} It doesn't
           include prior-period credits, penalties, or interest. Verify before filing.
         </div>

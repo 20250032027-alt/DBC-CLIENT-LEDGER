@@ -419,9 +419,10 @@ function BillModal({ bill, onClose, onSave, clients, bills, accounts, taxRate, t
 
   function setF(k, v) { setForm(f => ({ ...f, [k]: v })) }
 
-  const subtotal = form.lines.reduce((s, l) => s + parseFloat(l.qty || 0) * parseFloat(l.rate || 0), 0)
-  const tax = form.applyTax ? subtotal * (taxRate / 100) : 0
-  const total = subtotal + tax
+  const cents = x => Math.round(x * 100) / 100
+  const subtotal = cents(form.lines.reduce((s, l) => s + parseFloat(l.qty || 0) * parseFloat(l.rate || 0), 0))
+  const tax = form.applyTax ? cents(subtotal * (taxRate / 100)) : 0
+  const total = cents(subtotal + tax)
 
   function setClient(id) {
     const c = clients.find(cl => cl.id === id)

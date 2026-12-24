@@ -1,18 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, fmtDate, postedOnly, normalizeTin, excludeClosingEntries, todayLocal } from '../utils'
+import { fmt, fmtDate, postedOnly, normalizeTin, excludeClosingEntries, todayLocal, salesTaxSummary, salesTaxAccount, SPECIAL_SALES_ACCOUNTS } from '../utils'
 import { FileBarChart, Download, X } from 'lucide-react'
-
-// Special revenue accounts that are VAT-exempt but still need to show up in
-// the Tax Report, broken out separately from regular vatable sales (BIR
-// reporting distinguishes exempt sales from senior-citizen/PWD discounted
-// sales, even though both carry no output tax). Post a sale to one of these
-// instead of the regular Sales Revenue account, and it'll show up here on
-// its own line — no per-voucher checkbox needed.
-const SPECIAL_SALES_ACCOUNTS = [
-  { key: 'exempt', name: 'Sales Revenue - Exempt', label: 'Exempt Sales' },
-  { key: 'seniorCitizen', name: 'Sales Revenue - Senior Citizen Discount', label: 'Senior Citizen Discount' },
-]
 
 // Sums debits/credits to a specific account name, across a set of vouchers —
 // the same "account activity" approach a Trial Balance uses, just scoped to
@@ -32,7 +21,6 @@ const SPECIAL_SALES_ACCOUNTS = [
 function accountActivity(vouchers, accountName, accountTypeByName = {}) {
   let debit = 0, credit = 0
   const contributingVouchers = []
-  const specialNames = SPECIAL_SALES_ACCOUNTS.map(s => s.name.toLowerCase())
 
   vouchers.forEach(v => {
     let voucherAmount = 0
@@ -71,17 +59,6 @@ function accountActivity(vouchers, accountName, accountTypeByName = {}) {
     }
   })
   return { debit, credit, net: credit - debit, contributingVouchers }
-}
-
-function accountTotal(vouchers, accountName) {
-  let total = 0
-  vouchers.forEach(v => {
-    ;(v.entries || []).forEach(e => {
-      if ((e.account || '').trim().toLowerCase() !== accountName.toLowerCase()) return
-      total += parseFloat(e.credit || 0) - parseFloat(e.debit || 0)
-    })
-  })
-  return total
 }
 
 async function exportTaxReportToExcel({ scheme, rate, taxAccountName, from, to, grossSales, specialTotals, taxActivity }) {
@@ -133,7 +110,7 @@ export default function TaxReport() {
 
   const scheme = settings.taxScheme === 'percentage' ? 'percentage' : 'vat'
   const rate = scheme === 'vat' ? (settings.vatRate ?? 12) : (settings.percentageTaxRate ?? 3)
-  const taxAccountName = scheme === 'vat' ? 'VAT Payable' : 'Percentage Tax Payable'
+  const taxAccountName = salesTaxAccount(scheme)
 
   const accountTypeByName = useMemo(() => {
     const map = {}
@@ -147,16 +124,14 @@ export default function TaxReport() {
     return true
   }), [vouchers, from, to])
 
+  // Payments to the BIR are left out (see isTaxSettlement in utils): they
+  // clear an earlier tax, they don't lower this period's.
+  const summary = useMemo(() => salesTaxSummary({ vouchers: periodVouchers, accounts, scheme }), [periodVouchers, accounts, scheme])
   const taxActivity = useMemo(
-    () => accountActivity(periodVouchers, taxAccountName, accountTypeByName),
-    [periodVouchers, taxAccountName, accountTypeByName]
+    () => accountActivity(summary.counted, taxAccountName, accountTypeByName),
+    [summary, taxAccountName, accountTypeByName]
   )
-  const grossSales = useMemo(() => accountTotal(periodVouchers, 'Sales Revenue'), [periodVouchers])
-  const specialTotals = useMemo(() => {
-    const totals = {}
-    SPECIAL_SALES_ACCOUNTS.forEach(s => { totals[s.key] = accountTotal(periodVouchers, s.name) })
-    return totals
-  }, [periodVouchers])
+  const { grossSales, special: specialTotals } = summary
 
   const hasData = taxActivity.contributingVouchers.length > 0 || grossSales !== 0
     || Object.values(specialTotals).some(v => v !== 0)
@@ -207,7 +182,7 @@ export default function TaxReport() {
         fontSize: 12, color: 'var(--text-3)', background: 'var(--surface2)',
         borderRadius: 'var(--radius-sm)', padding: '10px 14px', marginBottom: 16, lineHeight: 1.6,
       }}>
-        This reflects what's posted to your books — {scheme === 'vat' ? 'Output VAT from Sales Revenue only' : 'Percentage Tax from Sales Revenue only'}.
+        This reflects what's posted to your books — {scheme === 'vat' ? 'Output VAT' : 'Percentage Tax'} on all your revenue accounts. Payments to the BIR aren't deducted.
         VAT-exempt sales (regular exempt, or senior citizen discount) posted to their own accounts show up here too, with no tax amount.
         {scheme === 'vat' && ' This report doesn\'t track Input VAT/creditable purchases — factor those in separately before filing.'}
       </div>
