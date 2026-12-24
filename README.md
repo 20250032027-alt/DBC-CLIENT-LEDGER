@@ -27,7 +27,9 @@ from every other account via Row Level Security. It also adds a **Sales Tax** fe
 3. **Create the database tables**
    - Open your Supabase project → SQL Editor → New query
    - Paste the contents of `supabase/schema.sql` and run it
-   - This creates the `accounts`, `clients`, `vouchers`, `bills`, `settings`, and `voucher_templates` tables, each locked down with Row Level Security so every account can only ever see/edit its own rows — this is what makes multi-tenant safe
+   - This creates every table, security rule and storage bucket the app needs. Each account can only see and edit its own rows, except the admin
+   - The admin is the email in `ADMIN_EMAIL` (`src/App.jsx`). To use a different one, change it there **and** in `is_ledger_admin()` in `supabase/schema.sql`
+   - For the existing live database, follow `supabase/migrations/README.md` instead. Don't run `schema.sql` there
 
 4. **Check your Supabase Auth settings**
    - Go to Authentication → Sign In / Providers (or Auth settings) and confirm sign-ups are enabled (this is Supabase's default)
