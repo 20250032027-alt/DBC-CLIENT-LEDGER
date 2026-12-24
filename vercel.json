@@ -1,5 +1,6 @@
 {
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
-  "framework": "vite"
+  "framework": "vite",
+  "crons": [{ "path": "/api/keep-alive", "schedule": "0 1 * * *" }]
 }
