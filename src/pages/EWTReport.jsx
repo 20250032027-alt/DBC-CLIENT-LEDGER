@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, fmtDate, postedOnly, formatTin, normalizeTin, isoDate, excludeClosingEntries, withholdingBase } from '../utils'
+import { fmt, fmtDate, htmlSafe, postedOnly, formatTin, normalizeTin, isoDate, excludeClosingEntries, withholdingBase } from '../utils'
 import { Printer, FileText } from 'lucide-react'
 
 const WT_ACCOUNT_NAME = 'Withholding Tax Payable'
@@ -121,7 +121,8 @@ function groupSAWT(rows) {
     .sort((a, b) => a.payorName.localeCompare(b.payorName))
 }
 
-function printSAWTReport({ settings, periodLabel, lines, totals, cur }) {
+function printSAWTReport(raw) {
+  const { settings, periodLabel, lines, totals, cur } = htmlSafe(raw)
   const w = window.open('', '_blank', 'width=1000,height=750')
   w.document.write(`<!DOCTYPE html>
 <html>
@@ -215,7 +216,8 @@ function groupForm2307(rows, startMonth) {
   return Array.from(groups.values())
 }
 
-function printEWTReport({ settings, from, to, rows, totals, cur }) {
+function printEWTReport(raw) {
+  const { settings, from, to, rows, totals, cur } = htmlSafe(raw)
   const w = window.open('', '_blank', 'width=900,height=700')
   w.document.write(`<!DOCTYPE html>
 <html>
@@ -312,7 +314,8 @@ function tinBoxes(tin) {
     mkBoxes(digits.slice(9, 14), 5)
 }
 
-function printForm2307({ settings, payee, from, to, lines, totals, monthLabels }) {
+function printForm2307(raw) {
+  const { settings, payee, from, to, lines, totals, monthLabels } = htmlSafe(raw)
   const w = window.open('', '_blank', 'width=900,height=750')
   w.document.write(`<!DOCTYPE html>
 <html>

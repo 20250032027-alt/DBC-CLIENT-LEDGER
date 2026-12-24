@@ -8,10 +8,11 @@ import {
   voucherTotals, postedOnly, buildLedger, buildFinancialSections, foldBillingIntoSections,
   excludeClosingEntries, canonicalEntries, findAccount, coaTypeToSection, subsidiaryKind,
   buildSubsidiaryLedger, buildAging, isoDate, todayLocal, nextVoucherNumber, nextBillNumber,
-  salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
+  htmlSafe, deletionLock, salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
   findInvoiceVoucher, findDuplicateAccount, duplicateAccountGroups, voucherContentKey, voucherLock, checkVoucherPassword,
   hashSecret, formatTin, normalizeTin, buildDataSummary,
 } from '../src/utils.js'
+import { adoptBackup } from '../src/lib/backup.js'
 
 const accounts = [
   { id: 'cash', code: '1000', name: 'Cash', type: 'asset' },
@@ -409,5 +410,51 @@ describe("Tally's data summary", () => {
   })
   test('shows no peso amounts when figures are turned off', () => {
     assert.doesNotMatch(summary({ helpAssistantDataEnabled: false }), /₱/)
+  })
+})
+
+describe('printouts', () => {
+  test('text from a client cannot run as code', () => {
+    const safe = htmlSafe({ payee: '<img src=x onerror=alert(1)>', entries: [{ account: `"Tom's" & Co`, debit: 5 }], posted: true, date: null })
+    assert.equal(safe.payee, '&lt;img src=x onerror=alert(1)&gt;')
+    assert.deepEqual(safe.entries, [{ account: '&quot;Tom&#39;s&quot; &amp; Co', debit: 5 }])
+    assert.deepEqual([safe.posted, safe.date], [true, null])
+  })
+})
+
+test('deletions use the deletion password, or the voucher one if that is all there is', () => {
+  const lock = { hash: 'v', salt: 's' }
+  assert.deepEqual(deletionLock({ deletePasswordHash: 'd', pwSalt: 'p', voucherPasswords: { delete: lock } }), { hash: 'd', salt: 'p' })
+  assert.deepEqual(deletionLock({ voucherPasswords: { delete: lock } }), lock)
+  assert.equal(deletionLock({}), null)
+})
+
+test("client names and TINs aren't shared with Tally when figures are off", () => {
+  const say = on => buildDataSummary({ vouchers: [], bills: [], accounts, clients: [{ name: 'Santos Trading', tin: '123', email: 's@x.ph' }], settings: { helpAssistantDataEnabled: on }, teamPages: [], page: 'x' })
+  assert.match(say(true), /Santos Trading/)
+  assert.doesNotMatch(say(false), /Santos|123|s@x\.ph/)
+})
+
+describe("restoring another account's backup", () => {
+  const backup = accountId => ({ meta: { accountId }, settings: null, tables: {
+    clients: [{ id: 'c1', name: 'ABC' }],
+    vouchers: [{ id: 'v1', clientId: 'c1', memo: 'c1 note', attachments: [{ path: 'a/v1/x.pdf' }], entries: [{ account: 'Cash', clientId: 'c1' }] }] } })
+  test('gets new ids, with links between records kept', async () => {
+    const { tables, foreign } = await adoptBackup(backup('A'), {}, 'B')
+    const id = tables.clients[0].id
+    assert.equal(foreign, true)
+    assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    assert.equal(tables.vouchers[0].clientId, id)
+    assert.equal(tables.vouchers[0].entries[0].clientId, id)
+    assert.equal(tables.vouchers[0].memo, 'c1 note')
+    assert.equal(tables.vouchers[0].attachments, undefined)
+  })
+  test('the same file twice gives the same ids', async () => {
+    assert.deepEqual(await adoptBackup(backup('A'), {}, 'B'), await adoptBackup(backup('A'), {}, 'B'))
+  })
+  test("an account's own backup keeps its ids, also from an older file", async () => {
+    assert.equal((await adoptBackup(backup('A'), {}, 'A')).tables.clients[0].id, 'c1')
+    assert.equal((await adoptBackup(backup(''), { clients: [{ id: 'c1' }] }, 'A')).foreign, false)
+    assert.equal((await adoptBackup(backup(''), { clients: [{ id: 'zz' }] }, 'A')).foreign, true)
   })
 })

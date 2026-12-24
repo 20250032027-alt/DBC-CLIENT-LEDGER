@@ -83,7 +83,7 @@ function ProductsTab() {
     setModal(null)
   }
   function handleDelete(p) {
-    if (!confirm(`Delete "${p.name}"? This also removes it from any assembly recipes using it.`)) return
+    if (!confirm(`Delete "${p.name}"? Any recipe, batch or sale that uses it will show "(deleted product)".`)) return
     deleteProduct(p.id)
   }
 

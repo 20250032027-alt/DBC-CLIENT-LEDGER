@@ -6,6 +6,16 @@ export function fmt(num, currency = 'PHP') {
   }).format(num || 0)
 }
 
+// For text put into a printout, which is written as raw HTML. Without this, a
+// payee named "<script>…" would run as code, with the admin's own access when
+// the admin prints a client's voucher. Takes a string, or a whole record.
+export function htmlSafe(v) {
+  if (typeof v === 'string') return v.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+  if (Array.isArray(v)) return v.map(htmlSafe)
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, htmlSafe(x)]))
+  return v
+}
+
 export function fmtDate(iso) {
   if (!iso) return '—'
   return new Date(iso).toLocaleDateString('en-PH', {
@@ -585,6 +595,12 @@ export function voucherLock(settings, action) {
   if ((action === 'delete' || action === 'post') && settings?.deletePasswordHash) return { hash: settings.deletePasswordHash, salt: settings.pwSalt }
   return null
 }
+// The password for deletions outside Vouchers: the "Other deletions" one, or
+// the voucher Delete password if that's the only one set.
+export function deletionLock(settings) {
+  if (settings?.deletePasswordHash) return { hash: settings.deletePasswordHash, salt: settings.pwSalt }
+  return voucherLock(settings, 'delete')
+}
 export async function checkVoucherPassword(settings, action, password) {
   const lock = voucherLock(settings, action)
   return !lock || verifySecret(password || '', lock.salt, lock.hash)
@@ -671,6 +687,9 @@ export function buildDataSummary({ vouchers, clients, bills, accounts, settings,
   lines.push('CLIENTS')
   if (clients.length === 0) {
     lines.push('- None registered yet.')
+  } else if (!numbersEnabled) {
+    // Turned off means off: who the clients are is as private as the figures.
+    lines.push(`- ${clients.length} registered. Names and details are not shared (turned off in Settings > Help Assistant).`)
   } else {
     clients.forEach(c => {
       lines.push(`- ${c.name}${c.company ? ` (${c.company})` : ''} — ${c.type || 'individual'}${c.tin ? `, TIN ${c.tin}` : ''}${c.email ? `, ${c.email}` : ''}`)

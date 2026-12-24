@@ -1088,7 +1088,9 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
     if (plan.settings) {
       // Company details come back from the backup; passwords and Team
       // Members stay exactly as they are now (they're never in the file).
-      const keep = { deletePasswordHash: settings.deletePasswordHash, pwSalt: settings.pwSalt, teamMembers: settings.teamMembers, voucherPasswords: settings.voucherPasswords }
+      const keep = { deletePasswordHash: settings.deletePasswordHash, pwSalt: settings.pwSalt, teamMembers: settings.teamMembers, voucherPasswords: settings.voucherPasswords,
+        // Who this account belongs to and whether it's approved aren't the backup's to change.
+        email: settings.email, approved: settings.approved }
       await queueWrite('settings', 'update', { ...settings, ...plan.settings, ...keep, userId }, opts)
     }
     // A restored voucher whose number was already taken came in without
@@ -1104,11 +1106,15 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
     // Closings go first — otherwise every voucher inside a closed period
     // would be refused by the database lock, and "delete all" would quietly
     // leave the locked ones behind.
-    for (const p of periodClosings) await queueWrite('periodClosings', 'delete', { id: p.id })
-    for (const v of vouchers) await queueWrite('vouchers', 'delete', { id: v.id })
-    for (const b of bills) await queueWrite('bills', 'delete', { id: b.id })
-    for (const a of accounts) await queueWrite('accounts', 'delete', { id: a.id })
-    for (const c of clients) await queueWrite('clients', 'delete', { id: c.id })
+    const receipts = vouchers.flatMap(v => (v.attachments || []).map(a => a.path)).filter(Boolean)
+    const opts = { silent: true, deferSync: true }
+    for (const table of ['periodClosings', 'vouchers', 'bills', 'invoiceItems', 'invoices', 'posSales', 'menuItems', 'rawMaterialEntries',
+      'productionEntries', 'assemblyItems', 'products', 'rawMaterials', 'templates', 'accounts', 'clients']) {
+      for (const r of await liveRowsFor(table, userId)) await queueWrite(table, 'delete', { id: r.id }, opts)
+    }
+    syncNow()
+    // Receipt files live outside the ledger; if this fails (offline), they're only unused files.
+    if (receipts.length) await supabase.storage.from(ATTACHMENTS_BUCKET).remove(receipts).catch(() => {})
     await refreshFromLocal()
   }
 

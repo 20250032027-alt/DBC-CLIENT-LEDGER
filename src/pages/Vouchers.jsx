@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, fmtDate, voucherTotals, VOUCHER_TITLE, nextVoucherNumber, formatTin, normalizeTin, subsidiaryKindOf, findClientByName, todayLocal, voucherLock, checkVoucherPassword, VOUCHER_ACTIONS, voucherContentKey } from '../utils'
+import { fmt, fmtDate, htmlSafe, voucherTotals, VOUCHER_TITLE, nextVoucherNumber, formatTin, normalizeTin, subsidiaryKindOf, findClientByName, todayLocal, voucherLock, checkVoucherPassword, VOUCHER_ACTIONS, voucherContentKey } from '../utils'
 import { Plus, X, Trash2, Pencil, Search, CheckCircle, AlertCircle, FileText, Download, BookMarked, ChevronDown, ChevronUp, Delete, Calculator, Printer, Paperclip, Loader2, ExternalLink, Lock } from 'lucide-react'
 import { showToast } from '../lib/toast'
 import { compressAttachment } from '../lib/compressAttachment'
@@ -1233,7 +1233,8 @@ function Row({ label, val, color, bold }) {
 // opts.unsaved — printed from the edit window with changes that haven't been
 // saved yet. Marked clearly, so a printout can't be mistaken for (or filed
 // as) the record that's actually in the ledger.
-function printVoucher(voucher, settings, accounts = [], clients = [], opts = {}) {
+function printVoucher(rawVoucher, rawSettings, rawAccounts = [], rawClients = [], opts = {}) {
+  const [voucher, settings, accounts, clients] = htmlSafe([rawVoucher, rawSettings, rawAccounts, rawClients])
   const w = window.open('', '_blank', 'width=900,height=700')
   const entries = voucher.entries || []
   const { debit, credit, balanced } = voucherTotals(entries)
@@ -1795,12 +1796,16 @@ function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, 
     // Same fix as the admin's report screenshot viewer: open the tab
     // synchronously, before the async URL fetch, so it isn't silently
     // blocked as a popup for happening "too late" after the click.
-    const tab = window.open('', '_blank', 'noopener')
+    // Not with 'noopener': the browser then returns no tab to send the file
+    // to, which left a blank one. Cutting the link by hand does the same job.
+    const tab = window.open('', '_blank')
+    if (!tab) { showToast('Please allow pop-ups to view attachments.', 'error'); return }
+    tab.opener = null
     try {
       const url = await getVoucherAttachmentUrl(attachment.path)
-      if (tab) tab.location.href = url
+      tab.location.href = url
     } catch (err) {
-      tab?.close()
+      tab.close()
       showToast('Could not open that file — check your connection and try again.', 'error')
     }
   }
@@ -1814,14 +1819,14 @@ function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, 
   // embedded file instead of an HTML template this time.
   async function handleAttachmentPrint(attachment) {
     try {
-      const url = await getVoucherAttachmentUrl(attachment.path)
+      const url = htmlSafe(await getVoucherAttachmentUrl(attachment.path))
       const isPdf = attachment.name.toLowerCase().endsWith('.pdf')
       const w = window.open('', '_blank', 'width=900,height=750')
       if (!w) { showToast('Please allow pop-ups to print attachments.', 'error'); return }
 
       w.document.write(`<!DOCTYPE html>
 <html>
-<head><title>${attachment.name}</title>
+<head><title>${htmlSafe(attachment.name)}</title>
 <style>
   html, body { margin: 0; height: 100%; }
   iframe { width: 100%; height: 100%; border: none; }
@@ -2260,7 +2265,7 @@ function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, 
           </table>
         </div>
 
-        <button className="btn btn-ghost btn-sm" onClick={addEntry} style={{ marginBottom: 12 }}>
+        <button className="btn btn-ghost btn-sm" onClick={() => addEntry()} style={{ marginBottom: 12 }}>
           <Plus size={13} /> Add Line
         </button>
 

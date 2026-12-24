@@ -1,11 +1,13 @@
 import { useState } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, fmtDate, nextBillNumber, normalizeTin, todayLocal } from '../utils'
+import { fmt, fmtDate, htmlSafe, nextBillNumber, normalizeTin, todayLocal } from '../utils'
 import { Plus, X, Trash2, Pencil, Search, CheckCircle, Clock, AlertTriangle, Printer } from 'lucide-react'
+import DeleteModal from '../components/DeleteModal.jsx'
 import TallyEmpty from '../components/TallyEmpty.jsx'
 
 // ── Print Invoice ────────────────────────────────────────────────────────────
-function printInvoice(bill, settings, clients = []) {
+function printInvoice(rawBill, rawSettings, rawClients = []) {
+  const [bill, settings, clients] = htmlSafe([rawBill, rawSettings, rawClients])
   const w = window.open('', '_blank', 'width=900,height=700')
   const lines = bill.lines || []
   const subtotal = bill.subtotal ?? lines.reduce((s, l) => s + parseFloat(l.qty || 0) * parseFloat(l.rate || 0), 0)
@@ -674,6 +676,7 @@ export default function Billing() {
   const { bills, addBill, updateBill, deleteBill, clients, accounts, settings } = useStore()
   const [modal, setModal] = useState(null)
   const [payModal, setPayModal] = useState(null)
+  const [deleteTarget, setDeleteTarget] = useState(null)
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('all')
 
@@ -681,7 +684,7 @@ export default function Billing() {
 
   const filtered = bills.filter(b => {
     const q = search.toLowerCase()
-    return (b.number.toLowerCase().includes(q) || (b.clientName || '').toLowerCase().includes(q))
+    return ((b.number || '').toLowerCase().includes(q) || (b.clientName || '').toLowerCase().includes(q))
       && (statusFilter === 'all' || b.status === statusFilter)
   })
 
@@ -769,7 +772,7 @@ export default function Billing() {
                         </button>
                       )}
                       <button className="icon-btn" onClick={() => setModal(b)}><Pencil size={14} /></button>
-                      <button className="icon-btn" onClick={() => deleteBill(b.id)} style={{ color: 'var(--red)' }}><Trash2 size={14} /></button>
+                      <button className="icon-btn" title="Delete invoice" onClick={() => setDeleteTarget(b)} style={{ color: 'var(--red)' }}><Trash2 size={14} /></button>
                     </div>
                   </td>
                 </tr>
@@ -795,6 +798,14 @@ export default function Billing() {
             setModal(null)
           }}
         />
+      )}
+
+      {deleteTarget && (
+        <DeleteModal title="Delete Invoice" confirmLabel="Delete Invoice" onClose={() => setDeleteTarget(null)}
+          onConfirm={() => { deleteBill(deleteTarget.id); setDeleteTarget(null) }}>
+          You are about to delete invoice <strong>{deleteTarget.number}</strong> for {deleteTarget.clientName || 'no client'} ({fmt(deleteTarget.total, settings.currency)}).
+          Its entries in your books{deleteTarget.status === 'paid' ? ', including the payment,' : ''} are removed too. This can't be undone.
+        </DeleteModal>
       )}
 
       {payModal && (

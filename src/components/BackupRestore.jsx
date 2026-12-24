@@ -3,7 +3,7 @@ import { Download, Upload, X, AlertTriangle, ShieldCheck } from 'lucide-react'
 import { useStore } from '../store/useStore.jsx'
 import { verifySecret, todayLocal } from '../utils'
 import { showToast } from '../lib/toast'
-import { BACKUP_TABLES, buildBackupWorkbook, readBackupWorkbook, planRestore } from '../lib/backup'
+import { BACKUP_TABLES, buildBackupWorkbook, readBackupWorkbook, adoptBackup, planRestore } from '../lib/backup'
 
 // Settings → Data: download the whole ledger as one Excel file, and restore
 // from one. Restoring always shows a preview first. "Add what's missing" is
@@ -27,7 +27,7 @@ export default function BackupRestore() {
 
   async function download(label = 'backup') {
     const XLSX = await import('xlsx')
-    const { wb, counts } = buildBackupWorkbook(XLSX, data(), { company: settings?.company || '', createdAt: new Date().toISOString() })
+    const { wb, counts } = buildBackupWorkbook(XLSX, data(), { company: settings?.company || '', createdAt: new Date().toISOString(), accountId: store.userId })
     XLSX.writeFile(wb, `DBC-Ledger-${label}-${safeName(settings?.company)}-${today()}.xlsx`)
     return counts
   }
@@ -52,7 +52,7 @@ export default function BackupRestore() {
       const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true })
       const backup = readBackupWorkbook(XLSX, wb)
       if (!backup.meta) { showToast(backup.errors[0], 'error'); return }
-      setRestore({ backup, fileName: file.name }); setMode('merge'); setPassword(''); setConfirmText(''); setError('')
+      setRestore({ backup: await adoptBackup(backup, store, store.userId), fileName: file.name }); setMode('merge'); setPassword(''); setConfirmText(''); setError('')
     } catch {
       showToast("That file couldn't be opened. Pick an Excel backup made by this app.", 'error')
     } finally { setBusy(false) }

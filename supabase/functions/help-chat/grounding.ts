@@ -134,6 +134,8 @@ the one concept almost every question eventually comes back to.
 - Only files made by this app's Download backup can be restored. The file
   can be opened and read in Excel; renaming sheets or the id columns stops
   it from restoring.
+- One account's backup can be restored into another: it's added as copies,
+  and the first account isn't touched. Receipts aren't copied.
 
 # Subsidiary Ledger
 
@@ -350,9 +352,10 @@ adds to it in this app; there's no automatic stock deduction on a sale.
 - **Install App** — installing this as a Progressive Web App (PWA) on a
   phone or desktop for app-like access
 - **Data** — the deletion password (optional; if set, deleting a voucher
-  asks for it in addition to typing the voucher number) and "Delete All My
-  Data" (a full, irreversible wipe of the account's accounts, clients,
-  vouchers, and invoices)
+  asks for it in addition to typing the voucher number; changing or
+  clearing it asks for the current one) and "Delete All My Data" (a full,
+  irreversible wipe of every record; asks to type DELETE and for the
+  deletion password if set. Company details, passwords and Team Members stay)
 - **Team Members** — see below
 
 # Team Members (multi-user access)
@@ -379,7 +382,8 @@ Settings → Help Assistant has one toggle: "Let the assistant see real
 voucher and account figures" — on by default. This controls whether THIS
 chat assistant is given actual balances and voucher entries to answer
 from at all (see the data summary section of this prompt). It's an
-account-wide setting, not per Team Member — it's about whether the AI
+account-wide setting, not per Team Member. When off, client names, TINs
+and emails aren't shared either — it's about whether the AI
 itself sees real figures, separate from which team member can see what
 in the app (that's Team Members, above). If this is turned off, decline
 to state or guess any peso figures and mention where to turn it back on.

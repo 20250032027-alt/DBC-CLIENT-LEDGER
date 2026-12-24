@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, postedOnly, normalizeTin, isoDate, excludeClosingEntries, salesTaxSummary } from '../utils'
+import { fmt, htmlSafe, postedOnly, normalizeTin, isoDate, excludeClosingEntries, salesTaxSummary } from '../utils'
 import { Printer } from 'lucide-react'
 
 function quarterRange(year, q) {
@@ -10,7 +10,8 @@ function quarterRange(year, q) {
   return { from, to }
 }
 
-function printTaxReturn({ settings, scheme, rate, from, to, grossSales, taxDue, inputTax, netTaxDue, cur }) {
+function printTaxReturn(raw) {
+  const { settings, scheme, rate, from, to, grossSales, taxDue, inputTax, netTaxDue, cur } = htmlSafe(raw)
   const w = window.open('', '_blank', 'width=800,height=700')
   const title = scheme === 'vat' ? 'VAT Return Summary' : 'Percentage Tax Return Summary'
   w.document.write(`<!DOCTYPE html>

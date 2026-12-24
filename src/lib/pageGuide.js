@@ -120,7 +120,8 @@ Production uses these recipes to use up raw materials automatically.`,
 
 - Pick a product and quantity, and the raw materials in its recipe are used up automatically.
 - You'll get a warning if a batch would take a material below zero.
-- Deleting a batch puts the materials back.`,
+- Deleting a batch puts the materials back.
+- The running balance starts from each product's opening stock.`,
 
   sales: `**Sales** records your product sales as invoices, each with one or more products.
 
