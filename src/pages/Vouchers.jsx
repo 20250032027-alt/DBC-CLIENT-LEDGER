@@ -1438,7 +1438,7 @@ function findAccountName(preferred, accounts) {
 // voucher. This panel just reads that setting, computes the numbers, and
 // can drop the resulting lines straight into the entries table so Tax Due
 // actually posts to the ledger instead of being a display-only figure.
-function SalesTaxPanel({ settings, accounts, onAddLines }) {
+function SalesTaxPanel({ settings, accounts, onAddLines, onAddAccount }) {
   const [amount, setAmount] = useState('')
   const [amountType, setAmountType] = useState('net') // 'net' (VAT-exclusive) | 'gross' (VAT-inclusive) — VAT only
   const [receiptAccount, setReceiptAccount] = useState('Cash')
@@ -1468,13 +1468,23 @@ function SalesTaxPanel({ settings, accounts, onAddLines }) {
 
   const taxAccountLabel = scheme === 'vat' ? 'VAT Payable' : 'Percentage Tax Payable'
 
-  function addLines() {
+  // Percentage tax is the business's own cost, not added to the price, so it
+  // needs an expense line too. Without one the voucher couldn't balance.
+  const EXPENSE = 'Percentage Tax Expense'
+  const taxExpense = accounts.find(a => a.type === 'expense' && /percentage tax/i.test(a.name || ''))?.name
+
+  async function addLines() {
     if (gross0 <= 0) return
+    if (scheme === 'percentage' && taxDue > 0 && !taxExpense) {
+      if (!(await onAddAccount({ code: '', name: EXPENSE, type: 'expense', description: 'Percentage tax on sales (BIR 2551Q)' }))) return
+      showToast(`Added "${EXPENSE}" to your Chart of Accounts.`, 'synced')
+    }
     const lines = [
       { account: findAccountName(receiptAccount, accounts), description: 'Sale proceeds', debit: String(total), credit: '' },
       { account: findAccountName('Sales Revenue', accounts), description: 'Net sales', debit: '', credit: String(netSales) },
     ]
     if (taxDue > 0) {
+      if (scheme === 'percentage') lines.push({ account: taxExpense || EXPENSE, description: 'Percentage tax on this sale', debit: String(taxDue), credit: '' })
       lines.push({ account: findAccountName(taxAccountLabel, accounts), description: `${scheme === 'vat' ? 'Output VAT' : 'Percentage tax'} due`, debit: '', credit: String(taxDue) })
     }
     onAddLines(lines)
@@ -1631,9 +1641,10 @@ function PostVoucherModal({ voucher, settings, onClose, onConfirm }) {
   // window never lets one be saved, but a Bulk Import draft can be (a blank
   // account title skips that side), so the check has to live here too.
   const { debit, credit, balanced } = voucherTotals(voucher.entries || [])
+  const blankAccount = hasBlankAccount(voucher.entries)
 
   async function handleConfirm() {
-    if (!balanced) return
+    if (!balanced || blankAccount) return
     if (!(await checkVoucherPassword(settings, 'post', password))) {
       setError('Incorrect password.')
       return
@@ -1680,9 +1691,15 @@ function PostVoucherModal({ voucher, settings, onClose, onConfirm }) {
           </div>
         )}
 
+        {blankAccount && (
+          <div style={{ fontSize: 12.5, color: 'var(--red)', marginTop: 12 }}>
+            A line has an amount but no account. Edit the voucher and pick one, then post it.
+          </div>
+        )}
+
         <div className="modal-footer" style={{ marginTop: 20 }}>
           <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" onClick={handleConfirm} disabled={!balanced}>Post Voucher</button>
+          <button className="btn btn-primary" onClick={handleConfirm} disabled={!balanced || blankAccount}>Post Voucher</button>
         </div>
       </div>
     </div>
@@ -1721,7 +1738,11 @@ function VoucherPasswordPrompt({ action, settings, onDone }) {
   )
 }
 
-function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, onSaveTemplate, onDeleteTemplate, recentMemos, payeeIndex, settings, uploadVoucherAttachment, getVoucherAttachmentUrl, deleteVoucherAttachment, askPassword = async () => true }) {
+// An amount with no account would be left out of every report, so the
+// Trial Balance would no longer match.
+const hasBlankAccount = entries => (entries || []).some(e => !(e.account || '').trim() && ((parseFloat(e.debit) || 0) || (parseFloat(e.credit) || 0)))
+
+function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, onSaveTemplate, onDeleteTemplate, recentMemos, payeeIndex, settings, uploadVoucherAttachment, getVoucherAttachmentUrl, deleteVoucherAttachment, onAddAccount, askPassword = async () => true }) {
   const blankEntry = () => ({ account: '', description: '', debit: '', credit: '', id: crypto.randomUUID() })
   const [form, setForm] = useState(voucher ? { ...voucher, memo: voucher.memo || '' } : {
     type: 'general', date: todayLocal(),
@@ -2207,7 +2228,7 @@ function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, 
         )}
 
         {isSales && (
-          <SalesTaxPanel settings={settings} accounts={accounts} onAddLines={addTaxLines} />
+          <SalesTaxPanel onAddAccount={onAddAccount} settings={settings} accounts={accounts} onAddLines={addTaxLines} />
         )}
 
         <div style={{ overflowX: 'auto', marginBottom: 12 }}>
@@ -2260,6 +2281,12 @@ function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, 
           </div>
         </div>
 
+        {hasBlankAccount(form.entries) && (
+          <div style={{ fontSize: 12.5, color: 'var(--red)', marginTop: 8 }}>
+            A line has an amount but no account. Pick an account for it, or remove the line.
+          </div>
+        )}
+
           </div>{/* end left column */}
 
           {/* Right column: calculator (shown only when toggled on) */}
@@ -2275,7 +2302,7 @@ function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, 
         <div className="modal-footer">
           <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
           {(() => {
-            const invalid = !balanced || form.entries.length === 0 || form.entries.some(e => {
+            const invalid = !balanced || form.entries.length === 0 || hasBlankAccount(form.entries) || form.entries.some(e => {
               const v = (e.account || '').trim()
               return v.length > 0 && !accounts.map(a => a.name.trim().toLowerCase()).includes(v.toLowerCase())
             })
@@ -2292,7 +2319,7 @@ function VoucherModal({ voucher, onClose, onSave, clients, accounts, templates, 
               <button className="btn btn-ghost" disabled={invalid} onClick={() => onSave({ ...form, posted: false }, 'save')}>
                 {voucher ? 'Save Draft' : 'Save as Draft'}
               </button>
-              <button className="btn btn-primary" disabled={invalid} onClick={() => onSave({ ...form, posted: true }, 'post')}>
+              <button className="btn btn-primary" disabled={invalid || debit <= 0} onClick={() => onSave({ ...form, posted: true }, 'post')}>
                 {voucher ? 'Save & Post' : 'Post Voucher'}
               </button>
             </>)
@@ -2565,6 +2592,7 @@ export default function Vouchers() {
           deleteVoucherAttachment={deleteVoucherAttachment}
           onSaveTemplate={addTemplate}
           onDeleteTemplate={deleteTemplate}
+          onAddAccount={addAccount}
           askPassword={passwordOk}
           onClose={() => setModal(null)}
           onSave={async (form, action) => {

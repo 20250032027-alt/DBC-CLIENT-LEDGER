@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, fmtDate, postedOnly, formatTin, normalizeTin, isoDate, excludeClosingEntries } from '../utils'
+import { fmt, fmtDate, postedOnly, formatTin, normalizeTin, isoDate, excludeClosingEntries, withholdingBase } from '../utils'
 import { Printer, FileText } from 'lucide-react'
 
 const WT_ACCOUNT_NAME = 'Withholding Tax Payable'
@@ -24,7 +24,7 @@ function quarterRange(year, q) {
 // the same voucher, since that's the amount the withholding was computed
 // against (e.g. Dr Rent Expense 20,000 / Cr Cash 19,000 / Cr Withholding
 // Tax Payable 1,000).
-function buildRows(vouchers, accountTypeByName) {
+function buildRows(vouchers, accounts) {
   const rows = []
   vouchers.forEach(v => {
     const entries = v.entries || []
@@ -36,12 +36,7 @@ function buildRows(vouchers, accountTypeByName) {
     })
     if (taxWithheld <= 0) return
 
-    let gross = 0
-    entries.forEach(e => {
-      const type = accountTypeByName[(e.account || '').trim().toLowerCase()]
-      if (type === 'expense') gross += parseFloat(e.debit || 0) - parseFloat(e.credit || 0)
-    })
-    if (gross <= 0) gross = taxWithheld // fallback so the row still shows something sensible
+    const gross = withholdingBase(v, 'payable', accounts)
 
     rows.push({
       id: v.id,
@@ -71,7 +66,7 @@ function buildRows(vouchers, accountTypeByName) {
 // across different books.
 const WT_RECEIVABLE_ACCOUNT_NAME = 'withholding tax receivable'
 
-function buildReceivableRows(vouchers, accountTypeByName, clients) {
+function buildReceivableRows(vouchers, accounts, clients) {
   const rows = []
   vouchers.forEach(v => {
     const entries = v.entries || []
@@ -86,12 +81,7 @@ function buildReceivableRows(vouchers, accountTypeByName, clients) {
     // The income payment this was withheld against is whatever got
     // credited to a revenue account in the same voucher (e.g. Dr Cash /
     // Dr Withholding Tax Receivable / Cr Service Revenue).
-    let gross = 0
-    entries.forEach(e => {
-      const type = accountTypeByName[(e.account || '').trim().toLowerCase()]
-      if (type === 'revenue') gross += parseFloat(e.credit || 0) - parseFloat(e.debit || 0)
-    })
-    if (gross <= 0) gross = taxWithheld
+    const gross = withholdingBase(v, 'receivable', accounts)
 
     const client = clients.find(c => c.id === v.clientId)
     const payorName = (client?.company || client?.name || v.payee || '').trim() || '(unnamed payor)'
@@ -117,9 +107,10 @@ function buildReceivableRows(vouchers, accountTypeByName, clients) {
 function groupSAWT(rows) {
   const groups = new Map()
   rows.forEach(r => {
-    const key = `${r.payorTin}|${r.nature}`
+    // Without a TIN, go by name, or everyone missing one becomes one payor.
+    const key = `${r.payorTin === '—' ? r.payorName.toLowerCase() : r.payorTin}|${r.nature}`
     if (!groups.has(key)) {
-      groups.set(key, { payorTin: r.payorTin, payorName: r.payorName, nature: r.nature, gross: 0, taxWithheld: 0 })
+      groups.set(key, { key, payorTin: r.payorTin, payorName: r.payorName, nature: r.nature, gross: 0, taxWithheld: 0 })
     }
     const g = groups.get(key)
     g.gross += r.gross
@@ -520,19 +511,13 @@ export default function EWTReport() {
 
   const { from, to } = monthRange(year, month)
 
-  const accountTypeByName = useMemo(() => {
-    const map = {}
-    accounts.forEach(a => { map[(a.name || '').trim().toLowerCase()] = a.type })
-    return map
-  }, [accounts])
-
   const periodVouchers = useMemo(() => vouchers.filter(v => {
     if (v.date && v.date < from) return false
     if (v.date && v.date > to) return false
     return true
   }), [vouchers, from, to])
 
-  const rows = useMemo(() => buildRows(periodVouchers, accountTypeByName), [periodVouchers, accountTypeByName])
+  const rows = useMemo(() => buildRows(periodVouchers, accounts), [periodVouchers, accounts])
 
   const totals = useMemo(() => rows.reduce((acc, r) => ({
     gross: acc.gross + r.gross,
@@ -560,12 +545,12 @@ export default function EWTReport() {
   }), [vouchers, sawtFrom, sawtTo])
 
   const sawtRows = useMemo(
-    () => buildReceivableRows(sawtPeriodVouchers, accountTypeByName, clients),
-    [sawtPeriodVouchers, accountTypeByName, clients]
+    () => buildReceivableRows(sawtPeriodVouchers, accounts, clients),
+    [sawtPeriodVouchers, accounts, clients]
   )
 
   const sawtLines = useMemo(
-    () => groupSAWT(sawtRows).map(l => ({ ...l, atc: sawtAtcCodes[`${l.payorTin}|${l.nature}`] || '' })),
+    () => groupSAWT(sawtRows).map(l => ({ ...l, atc: sawtAtcCodes[l.key] || '' })),
     [sawtRows, sawtAtcCodes]
   )
 
@@ -592,7 +577,7 @@ export default function EWTReport() {
     return true
   }), [vouchers, q.from, q.to])
 
-  const quarterRows = useMemo(() => buildRows(quarterVouchers, accountTypeByName), [quarterVouchers, accountTypeByName])
+  const quarterRows = useMemo(() => buildRows(quarterVouchers, accounts), [quarterVouchers, accounts])
 
   const tinDigits = (f2307Tin || '').replace(/\D/g, '')
   const matchedRows = useMemo(() => {
@@ -929,14 +914,14 @@ export default function EWTReport() {
               </thead>
               <tbody>
                 {sawtLines.map(l => (
-                  <tr key={`${l.payorTin}|${l.nature}`} style={{ borderBottom: '1px solid var(--border)' }}>
+                  <tr key={l.key} style={{ borderBottom: '1px solid var(--border)' }}>
                     <td style={{ padding: '8px' }}>{l.payorTin}</td>
                     <td style={{ padding: '8px' }}>{l.payorName}</td>
                     <td style={{ padding: '4px 8px' }}>
                       <input
                         className="form-input" style={{ fontSize: 12, padding: '4px 6px', width: 80 }}
-                        value={sawtAtcCodes[`${l.payorTin}|${l.nature}`] || ''}
-                        onChange={e => setSawtAtcCodes(a => ({ ...a, [`${l.payorTin}|${l.nature}`]: e.target.value.toUpperCase() }))}
+                        value={sawtAtcCodes[l.key] || ''}
+                        onChange={e => setSawtAtcCodes(a => ({ ...a, [l.key]: e.target.value.toUpperCase() }))}
                         placeholder="WI010"
                       />
                     </td>

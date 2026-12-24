@@ -8,6 +8,7 @@ import {
   voucherTotals, postedOnly, buildLedger, buildFinancialSections, foldBillingIntoSections,
   excludeClosingEntries, canonicalEntries, findAccount, coaTypeToSection, subsidiaryKind,
   buildSubsidiaryLedger, buildAging, isoDate, todayLocal, nextVoucherNumber, nextBillNumber,
+  salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
   findInvoiceVoucher, findDuplicateAccount, duplicateAccountGroups, voucherContentKey, voucherLock, checkVoucherPassword,
   hashSecret, formatTin, normalizeTin, buildDataSummary,
 } from '../src/utils.js'
@@ -142,6 +143,84 @@ describe('invoices in the reports', () => {
   })
 })
 
+describe('sales tax for a period', () => {
+  const chart = [...accounts,
+    { id: 'iv', name: 'Input VAT', type: 'asset' }, { id: 'svc', name: 'Service Revenue', type: 'revenue' },
+    { id: 'ex', name: 'Sales Revenue - Exempt', type: 'revenue' }, { id: 'pt', name: 'Percentage Tax Payable', type: 'liability' },
+    { id: 'pte', name: 'Percentage Tax Expense', type: 'expense' }, { id: 'pen', name: 'Penalties', type: 'expense' }]
+  const sale = voucher('2026-04-05', [dr('Cash', 11200), cr('Sales Revenue', 10000), cr('VAT Payable', 1200)])
+  const service = voucher('2026-04-06', [dr('Cash', 5600), cr('Service Revenue', 5000), cr('VAT Payable', 600)])
+  const exempt = voucher('2026-04-07', [dr('Cash', 700), cr('Sales Revenue - Exempt', 700)])
+  const purchase = voucher('2026-04-08', [dr('Rent Expense', 1000), dr('Input VAT', 120), cr('Cash', 1120)])
+  const run = (vouchers, scheme = 'vat') => salesTaxSummary({ vouchers, accounts: chart, scheme })
+
+  test('counts service income as sales, and keeps exempt sales apart', () => {
+    const r = run([sale, service, exempt, purchase])
+    assert.equal(r.grossSales, 15000)
+    assert.equal(r.special.exempt, 700)
+    assert.deepEqual([r.taxDue, r.inputTax, r.netTaxDue], [1800, 120, 1680])
+  })
+  test("paying last quarter's VAT doesn't lower this quarter's", () => {
+    const paid = voucher('2026-04-25', [dr('VAT Payable', 900), cr('Cash', 900)])
+    const withPenalty = voucher('2026-04-25', [dr('VAT Payable', 300), dr('Penalties', 50), cr('Cash', 350)])
+    const offset = voucher('2026-04-25', [dr('VAT Payable', 120), cr('Input VAT', 120)])
+    assert.deepEqual({ ...run([sale, purchase, paid, withPenalty, offset]), counted: 0 }, { ...run([sale, purchase]), counted: 0 })
+  })
+  test('a sales return does lower it', () => {
+    const r = run([sale, voucher('2026-04-09', [dr('Sales Revenue', 1000), dr('VAT Payable', 120), cr('Cash', 1120)])])
+    assert.deepEqual([r.grossSales, r.taxDue], [9000, 1080])
+  })
+  test('percentage tax: the accrual counts, the payment does not, a correction does', () => {
+    const accrual = voucher('2026-04-05', [dr('Cash', 10000), dr('Percentage Tax Expense', 300), cr('Sales Revenue', 10000), cr('Percentage Tax Payable', 300)])
+    const payment = voucher('2026-04-20', [dr('Percentage Tax Payable', 250), cr('Cash', 250)])
+    const fix = voucher('2026-04-21', [dr('Percentage Tax Payable', 30), cr('Percentage Tax Expense', 30)])
+    assert.equal(run([accrual, payment], 'percentage').netTaxDue, 300)
+    assert.equal(run([accrual, payment, fix], 'percentage').netTaxDue, 270)
+    assert.equal(isTaxSettlement(payment, 'Percentage Tax Payable', chart), true)
+  })
+})
+
+describe('withholding tax base', () => {
+  const chart = [...accounts, { id: 'w', name: 'Withholding Tax Payable', type: 'liability' }, { id: 'iv', name: 'Input VAT', type: 'asset' }]
+  const base = (entries, side = 'payable') => withholdingBase({ entries }, side, chart)
+  test('is the expense, without its VAT', () => {
+    assert.equal(base([dr('Rent Expense', 20000), dr('Input VAT', 2400), cr('Cash', 21400), cr('Withholding Tax Payable', 1000)]), 20000)
+  })
+  test('is the amount paid off or bought when there is no expense line', () => {
+    assert.equal(base([dr('Accounts Payable', 20000), cr('Cash', 19000), cr('Withholding Tax Payable', 1000)]), 20000)
+    assert.equal(base([dr('Equipment', 50000), cr('Cash', 49500), cr('Withholding Tax Payable', 500)]), 50000)
+  })
+  test('is the income when a client withheld from us', () => {
+    assert.equal(base([dr('Cash', 9500), dr('Withholding Tax Receivable', 500), cr('Sales Revenue', 10000)], 'receivable'), 10000)
+  })
+})
+
+describe('cash accounts', () => {
+  test('go by the account type, not just the word "bank"', () => {
+    const chart = [...accounts, { name: 'Bank Charges', type: 'expense' }, { name: 'Bank Loan', type: 'liability' }, { name: 'Bank - BDO', type: 'asset' }]
+    assert.deepEqual(['Cash', 'bank - bdo', 'Bank Charges', 'Bank Loan', 'Equipment'].map(x => isCashAccount(x, chart)), [true, true, false, false, false])
+  })
+})
+
+describe('income for a period', () => {
+  test('matches the Income Statement, and buying equipment is not an expense', () => {
+    assert.deepEqual(incomeFor({ vouchers: books, accounts }), { revenue: 10000, expenses: 3000, net: 7000 })
+    assert.deepEqual(incomeFor({ vouchers: books, accounts, from: '2026-01-11', to: '2026-01-31' }), { revenue: 0, expenses: 3000, net: -3000 })
+  })
+})
+
+describe("a Billing invoice's entry", () => {
+  const names = { receivable: 'Accounts Receivable', revenue: 'Sales Revenue', taxAccount: 'VAT Payable' }
+  test('puts the tax in VAT Payable, not in revenue, and balances', () => {
+    const e = invoiceEntries({ total: 1120, tax: 120, clientName: 'ABC' }, names)
+    assert.deepEqual(e.map(x => [x.account, x.debit, x.credit]), [['Accounts Receivable', 1120, 0], ['Sales Revenue', 0, 1000], ['VAT Payable', 0, 120]])
+  })
+  test('balances with awkward centavos, and has no tax line when there is no tax', () => {
+    assert.equal(voucherTotals(invoiceEntries({ total: 37.33, tax: 4.0 }, names)).balanced, true)
+    assert.equal(invoiceEntries({ total: 50, tax: 0 }, names).length, 2)
+  })
+})
+
 describe("finding an invoice's own voucher", () => {
   const bill = { number: 'INV 1', clientName: 'ABC', date: '2026-03-01', total: 1120 }
   const entries = [dr('Accounts Receivable', 1120), cr('Sales Revenue', 1120)]
@@ -265,13 +344,13 @@ describe('voucher and invoice numbers', () => {
     assert.equal(nextVoucherNumber('expense', '2026-05-01', have), 'CV 2026-001')
     assert.equal(nextBillNumber('2026-05-01', []), 'INV 2026-001')
   })
-  // KNOWN BUG, not fixed yet: it counts vouchers instead of finding the
-  // highest number, so deleting one makes the next number a repeat.
-  // "todo" shows it in the results without failing the run. When it's
-  // fixed, remove the todo.
-  test('never reuses a number after a deletion', { todo: 'known bug' }, () => {
+  test('never reuses a number after a deletion', () => {
     const have = [{ type: 'general', number: 'GJ 2026-002' }, { type: 'general', number: 'GJ 2026-003' }]
     assert.equal(nextVoucherNumber('general', '2026-05-01', have), 'GJ 2026-004')
+    assert.equal(nextBillNumber('2026-05-01', [{ number: 'INV 2026-007' }]), 'INV 2026-008')
+  })
+  test('go past 999, and a voucher whose type was changed keeps its number taken', () => {
+    assert.equal(nextVoucherNumber('general', '2026-05-01', [{ type: 'sales', number: 'GJ 2026-1000' }]), 'GJ 2026-1001')
   })
 })
 

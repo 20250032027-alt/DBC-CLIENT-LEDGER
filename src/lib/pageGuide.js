@@ -5,7 +5,7 @@
 export const PAGE_GUIDE = {
   dashboard: `This is your **home base** — a quick look at how the business is doing.
 
-- The chart compares money coming in (from paid invoices) with cash going out, over the last 6 months.
+- **Revenue** and **Expenses** are the same figures as your Income Statement. The chart shows them for the last 6 months.
 - Below it are your newest invoices and vouchers, and a short summary.
 
 Tip: ask me "How did we do this month?" for a plain-language summary.`,
@@ -84,6 +84,7 @@ Drafts aren't included until they're posted. Tip: ask me "What's our profit this
   'tax-return': `**Tax Return** helps you prepare your quarterly return from your posted vouchers, based on your tax scheme in **Settings**.
 
 - Pick the year and quarter to see gross sales and the tax due, then print or save it as a PDF.
+- Paying the BIR doesn't lower the tax due: that payment is for a tax already counted.
 - It's a summary to help you fill out the actual BIR form. For the compliance decisions themselves, check with your accountant.
 
 Tip: ask me "When is the next tax deadline?"`,
@@ -99,6 +100,7 @@ ATC codes aren't tracked in the ledger, so you type them in before generating.`,
 
 - Each invoice is Unpaid, Paid or Overdue.
 - Marking one paid asks which cash or bank account received the money.
+- Each invoice is posted to your books for you, with the tax in its own account. Editing or deleting it updates the books too.
 
 Tip: ask me "Any unpaid invoices?" — and I'll flag past-due ones in the chat.`,
 
@@ -122,7 +124,7 @@ Production uses these recipes to use up raw materials automatically.`,
 
   sales: `**Sales** records your product sales as invoices, each with one or more products.
 
-- Choose Cash or Credit. Each sale is posted to your books automatically.
+- Choose Cash or Credit. Each sale is posted to your books automatically, and editing or deleting it updates them.
 - Note: a sale doesn't reduce product stock in this app.
 - Editing or deleting a sale needs the deletion password.`,
 

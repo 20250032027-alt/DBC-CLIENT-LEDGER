@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useStore } from '../store/useStore.jsx'
 import { useTheme } from '../lib/theme.jsx'
-import { fmt, fmtDate, postedOnly, todayLocal } from '../utils'
+import { fmt, fmtDate, postedOnly, todayLocal, isCashAccount } from '../utils'
 import { ArrowUpRight, ArrowDownRight, Waves, Download, X } from 'lucide-react'
 import { BarChart, Bar, ResponsiveContainer, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts'
 import TallyEmpty from '../components/TallyEmpty.jsx'
@@ -20,25 +20,20 @@ const CustomTooltip = ({ active, payload, label }) => {
   )
 }
 
-// A voucher only belongs in a cash flow statement if it actually moves money
+// (isCashAccount is in utils.) A voucher only belongs in a cash flow statement if it actually moves money
 // in or out of a cash/bank account — its free-text "type" label (general,
 // adjustment, etc.) isn't a reliable signal of that on its own.
-function isCashAccount(name = '') {
-  const a = name.toLowerCase()
-  return a.includes('cash') || a.includes('bank')
-}
-
 // Net change to cash/bank accounts caused by this voucher. Positive = cash in.
-function cashDelta(entries = []) {
+function cashDelta(entries = [], accounts = []) {
   return entries
-    .filter(e => isCashAccount(e.account))
+    .filter(e => isCashAccount(e.account, accounts))
     .reduce((s, e) => s + parseFloat(e.debit || 0) - parseFloat(e.credit || 0), 0)
 }
 
 // Classify by what's on the *other* side of the cash movement — the same
 // way a real cash flow statement is built from the chart of accounts.
-function classify(entries = []) {
-  const others = entries.filter(e => !isCashAccount(e.account)).map(e => (e.account || '').toLowerCase())
+function classify(entries = [], accounts = []) {
+  const others = entries.filter(e => !isCashAccount(e.account, accounts)).map(e => (e.account || '').toLowerCase())
   if (others.some(n => n.includes('equipment') || n.includes('property') || n.includes('investment'))) return 'investing'
   if (others.some(n => n.includes('capital') || n.includes('loan') || n.includes('notes payable') || n.includes('owner'))) return 'financing'
   return 'operating'
@@ -46,15 +41,15 @@ function classify(entries = []) {
 
 // The account(s) on the other side of the cash movement — what the
 // transaction was actually *for*, e.g. "Sales Revenue" or "Fuel, Oil & Gas".
-function counterAccountLabel(entries = []) {
-  const others = [...new Set(entries.filter(e => !isCashAccount(e.account)).map(e => e.account).filter(Boolean))]
+function counterAccountLabel(entries = [], accounts = []) {
+  const others = [...new Set(entries.filter(e => !isCashAccount(e.account, accounts)).map(e => e.account).filter(Boolean))]
   return others.length ? others.join(' + ') : '(unspecified)'
 }
 
 function groupByCounterAccount(txns) {
   const map = {}
   txns.forEach(v => {
-    const key = counterAccountLabel(v.entries)
+    const key = v.counterLabel
     map[key] = (map[key] || 0) + v.delta
   })
   return Object.entries(map)
@@ -101,7 +96,7 @@ async function exportCashFlowToExcel({ from, to, beginningBalance, operatingIn, 
   function detailRows(title, txns, net) {
     return [
       [title.toUpperCase()],
-      ...txns.map(v => ['', fmtDate(v.date || v.createdAt), `${v.number} — ${counterAccountLabel(v.entries)}${v.memo ? ' — ' + v.memo : ''}`, v.delta]),
+      ...txns.map(v => ['', fmtDate(v.date || v.createdAt), `${v.number} — ${v.counterLabel}${v.memo ? ' — ' + v.memo : ''}`, v.delta]),
       ['', '', `Net Cash from ${title}`, net],
       [],
     ]
@@ -128,7 +123,7 @@ async function exportCashFlowToExcel({ from, to, beginningBalance, operatingIn, 
 }
 
 export default function CashFlow() {
-  const { vouchers: allVouchers, bills, settings } = useStore()
+  const { vouchers: allVouchers, accounts, bills, settings } = useStore()
   const vouchers = postedOnly(allVouchers)
   const cur = settings.currency
   const { theme } = useTheme()
@@ -140,7 +135,7 @@ export default function CashFlow() {
   const [exporting, setExporting] = useState(false)
 
   const cashVouchers = vouchers
-    .map(v => ({ ...v, delta: cashDelta(v.entries), bucket: classify(v.entries) }))
+    .map(v => ({ ...v, delta: cashDelta(v.entries, accounts), bucket: classify(v.entries, accounts), counterLabel: counterAccountLabel(v.entries, accounts) }))
     .filter(v => Math.abs(v.delta) > 0.005)
 
   // Newer bills auto-post a real voucher (tagged with reference = bill
@@ -200,19 +195,15 @@ export default function CashFlow() {
   // Monthly data
   const months = []
   for (let i = 5; i >= 0; i--) {
-    const d = new Date()
-    d.setMonth(d.getMonth() - i)
+    const now = new Date()
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1) // from the 1st, or the 31st skips short months
     const label = d.toLocaleString('en', { month: 'short' })
-    const yr = d.getFullYear(), mo = d.getMonth()
+    const prefix = todayLocal(d).slice(0, 7)
+    // By the voucher's own date, not the day it was typed in.
+    const inMonth = r => (r.paidDate || r.date || r.createdAt || '').startsWith(prefix)
 
-    const monthCash = cashVouchers.filter(v => {
-      const vd = new Date(v.createdAt)
-      return vd.getMonth() === mo && vd.getFullYear() === yr
-    })
-    const billsInMonth = legacyPaidBills.filter(b => {
-      const bd = new Date(b.createdAt)
-      return bd.getMonth() === mo && bd.getFullYear() === yr
-    }).reduce((s, b) => s + parseFloat(b.total || 0), 0)
+    const monthCash = cashVouchers.filter(inMonth)
+    const billsInMonth = legacyPaidBills.filter(inMonth).reduce((s, b) => s + parseFloat(b.total || 0), 0)
 
     const inflow = monthCash.filter(v => v.delta > 0).reduce((s, v) => s + v.delta, 0) + billsInMonth
     const outflow = monthCash.filter(v => v.delta < 0).reduce((s, v) => s - v.delta, 0)
@@ -461,7 +452,7 @@ function CashFlowDetailSection({ title, byAccount, txns, net, cur }) {
           {txns.map(v => (
             <div key={v.id} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '4px 0', fontSize: 12.5, borderBottom: '1px solid var(--border)' }}>
               <span style={{ color: 'var(--text-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {fmtDate(v.date || v.createdAt)} — {v.number} — {counterAccountLabel(v.entries)}
+                {fmtDate(v.date || v.createdAt)} — {v.number} — {v.counterLabel}
               </span>
               <span className="td-mono" style={{ flexShrink: 0, color: v.delta >= 0 ? 'var(--green)' : 'var(--red)' }}>{fmt(v.delta, cur)}</span>
             </div>

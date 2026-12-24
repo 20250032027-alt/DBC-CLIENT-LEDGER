@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, fmtDate, todayLocal } from '../utils'
+import { fmt, fmtDate, todayLocal, postedOnly } from '../utils'
 import { ChevronDown, ChevronUp, Download, Search, X } from 'lucide-react'
 import TallyEmpty from '../components/TallyEmpty.jsx'
 
@@ -179,7 +179,7 @@ function AccountSection({ account, entries, closingBalance, currency }) {
                     }}>
                       {fmt(Math.abs(e.running), currency)}
                       <span style={{ fontSize: 10, color: 'var(--text-3)', marginLeft: 3 }}>
-                        {e.running * nb >= 0 ? 'DR' : 'CR'}
+                        {e.running >= 0 ? 'DR' : 'CR'}
                       </span>
                     </td>
                   </tr>
@@ -200,7 +200,7 @@ function AccountSection({ account, entries, closingBalance, currency }) {
                   }}>
                     {fmt(Math.abs(displayBalance), currency)}
                     <span style={{ fontSize: 10, color: 'var(--text-3)', marginLeft: 3 }}>
-                      {displayBalance >= 0 ? 'DR' : 'CR'}
+                      {closingBalance >= 0 ? 'DR' : 'CR'}
                     </span>
                   </td>
                 </tr>
@@ -214,7 +214,8 @@ function AccountSection({ account, entries, closingBalance, currency }) {
 }
 
 export default function AccountListing() {
-  const { accounts, vouchers, settings } = useStore()
+  const { accounts, vouchers: allVouchers, settings } = useStore()
+  const vouchers = useMemo(() => postedOnly(allVouchers), [allVouchers]) // drafts don't count, as in every report
   const cur = settings.currency
 
   const [search, setSearch] = useState('')
@@ -268,7 +269,7 @@ export default function AccountListing() {
         entries.sort((x, y) => {
           if (x.rawDate < y.rawDate) return -1
           if (x.rawDate > y.rawDate) return 1
-          return x.voucherNumber.localeCompare(y.voucherNumber)
+          return (x.voucherNumber || '').localeCompare(y.voucherNumber || '')
         })
         const totalDebit = entries.reduce((s, e) => s + e.debit, 0)
         const totalCredit = entries.reduce((s, e) => s + e.credit, 0)

@@ -4,7 +4,7 @@ import { showToast } from '../lib/toast'
 import { supabase } from '../lib/supabase'
 import { queueWrite, initSync, stopSync, hasDownloaded, onSyncStatusChange, pendingCount, syncNow } from '../lib/sync'
 import { DEFAULT_ACCOUNTS } from './defaultAccounts'
-import { nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findInvoiceVoucher, findAccount, canonicalEntries, todayLocal, findDuplicateAccount, duplicateAccountMessage } from '../utils'
+import { nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findInvoiceVoucher, isCollectionVoucher, invoiceEntries, salesTaxAccount, findAccount, canonicalEntries, todayLocal, findDuplicateAccount, duplicateAccountMessage } from '../utils'
 
 const defaultSettings = {
   company: 'My Company',
@@ -336,27 +336,28 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
     return match ? match.name : (fallback || preferred)
   }
 
-  // Posts an invoice's own entry (Dr Accounts Receivable, Cr revenue). It
-  // needs a number, or the database refuses it, and the invoice number as its
-  // reference, or reports count the invoice twice. Returns null if refused.
-  async function postInvoiceVoucher(bill) {
-    const date = bill.date || todayLocal()
-    const arAccount = bill.receivableAccount || coaName('Accounts Receivable', null, accounts)
-    const revAccount = bill.revenueAccount || coaName('Service Revenue', 'Sales Revenue', accounts)
-    return insertVoucherRecord({
-      type: 'general',
-      number: nextVoucherNumber('general', date, await liveRowsFor('vouchers', userId)),
-      date,
+  const liveVouchers = () => liveRowsFor('vouchers', userId)
+  // What an invoice's own voucher should say. The invoice number is its
+  // reference, or reports would count the invoice twice.
+  function invoiceVoucherFields(bill) {
+    return {
+      date: bill.date || todayLocal(),
       memo: `Invoice ${bill.number || ''} — ${bill.clientName || ''}`,
       reference: bill.number || null,
+      clientId: bill.clientId || '',
       // The customer is recorded on the receivable line itself, so the
       // Subsidiary Ledger knows exactly who owes this amount.
-      clientId: bill.clientId || '',
-      entries: [
-        { account: arAccount, description: `Receivable from ${bill.clientName || ''}`, debit: bill.total, credit: 0, clientId: bill.clientId || '', ...(bill.dueDate ? { dueDate: bill.dueDate } : {}) },
-        { account: revAccount, description: `Revenue for invoice`, debit: 0, credit: bill.total },
-      ],
-    }, { silent: true })
+      entries: invoiceEntries(bill, {
+        receivable: bill.receivableAccount || coaName('Accounts Receivable', null, accounts),
+        revenue: bill.revenueAccount || coaName('Service Revenue', 'Sales Revenue', accounts),
+        taxAccount: coaName(salesTaxAccount(settings.taxScheme), null, accounts),
+      }),
+    }
+  }
+  // Needs a number, or the database refuses it. Returns null if refused.
+  async function postInvoiceVoucher(bill) {
+    const fields = invoiceVoucherFields(bill)
+    return insertVoucherRecord({ type: 'general', number: nextVoucherNumber('general', fields.date, await liveVouchers()), ...fields }, { silent: true })
   }
 
   async function addBill(bill) {
@@ -374,35 +375,60 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
   async function updateBill(id, patch) {
     const existing = await db.bills.get(id)
     if (!existing) { fail(null, 'Could not update invoice'); return }
-    if (patch.status === 'paid' && existing.status !== 'paid' &&
-        blockedByClosing(patch.paidDate || todayLocal())) return
     const updated = { ...existing, ...patch, id }
-    await queueWrite('bills', 'update', updated)
-
-    // An invoice whose own entry was lost (see postInvoiceVoucher) gets it
-    // back first; a payment alone would leave the receivable negative. If that
-    // can't be posted (closed period), leave both out: reports then count the
-    // invoice from Billing itself, as they already did.
     const paying = patch.status === 'paid' && existing.status !== 'paid'
-    if (paying && (findInvoiceVoucher(existing, await liveRowsFor('vouchers', userId)) || await postInvoiceVoucher(existing))) {
-      const arAccount = existing.receivableAccount || coaName('Accounts Receivable', null, accounts)
-      const cashAccount = coaName(patch.cashAccount || 'Cash', null, accounts)
+    if (paying && blockedByClosing(patch.paidDate || todayLocal())) return
+
+    // The books follow the invoice: changing what it says changes its voucher
+    // too. Refused as a whole if that voucher is in a closed period.
+    const all = await liveVouchers()
+    const own = findInvoiceVoucher(existing, all)
+    const collection = all.find(v => isCollectionVoucher(v, existing))
+    const differs = k => (['total', 'tax'].includes(k) ? Math.abs((parseFloat(updated[k]) || 0) - (parseFloat(existing[k]) || 0)) > 0.004 : (updated[k] || '') !== (existing[k] || ''))
+    const invoiceChanged = ['date', 'dueDate', 'clientId', 'clientName', 'total', 'tax', 'receivableAccount', 'revenueAccount'].some(differs)
+    const paymentChanged = ['clientId', 'clientName', 'total', 'receivableAccount'].some(differs)
+    if (invoiceChanged && own && (blockedByClosing(voucherPeriodDate(own)) || blockedByClosing(updated.date))) return
+    if (paymentChanged && collection && blockedByClosing(voucherPeriodDate(collection))) return
+
+    await queueWrite('bills', 'update', updated)
+    if (invoiceChanged && own) await queueWrite('vouchers', 'update', { ...own, ...invoiceVoucherFields(updated) }, { silent: true })
+
+    const receivable = updated.receivableAccount || coaName('Accounts Receivable', null, accounts)
+    const collectionFields = cashAccount => ({
+      memo: `Collection for ${updated.number || 'invoice'} — ${updated.clientName || ''}`,
+      reference: updated.number || null,
+      clientId: updated.clientId || '',
+      entries: [
+        { account: cashAccount, description: `Cash received from ${updated.clientName || ''}`, debit: updated.total, credit: 0 },
+        { account: receivable, description: `Clear receivable`, debit: 0, credit: updated.total, clientId: updated.clientId || '' },
+      ],
+    })
+    if (paymentChanged && collection) {
+      const cash = (collection.entries || []).find(e => parseFloat(e.debit) > 0)?.account || 'Cash'
+      await queueWrite('vouchers', 'update', { ...collection, ...collectionFields(cash) }, { silent: true })
+    }
+
+    // An invoice whose own entry was lost gets it back before the payment; a
+    // payment alone would leave the receivable negative. If that can't be
+    // posted (closed period), leave both out: reports then count the invoice
+    // from Billing itself, as they already did.
+    if (paying && !collection && (own || await postInvoiceVoucher(updated))) {
+      const date = patch.paidDate || todayLocal()
       await insertVoucherRecord({
-        type: 'general',
-        number: nextVoucherNumber('general', patch.paidDate || todayLocal(), await liveRowsFor('vouchers', userId)),
-        date: patch.paidDate || todayLocal(),
-        memo: `Collection for ${updated.number || 'invoice'} — ${updated.clientName || ''}`,
-        reference: updated.number || null,
-        clientId: updated.clientId || '',
-        entries: [
-          { account: cashAccount, description: `Cash received from ${updated.clientName || ''}`, debit: updated.total, credit: 0 },
-          { account: arAccount, description: `Clear receivable`, debit: 0, credit: updated.total, clientId: updated.clientId || '' },
-        ],
+        type: 'general', number: nextVoucherNumber('general', date, await liveVouchers()), date,
+        ...collectionFields(coaName(patch.cashAccount || 'Cash', null, accounts)),
       }, { silent: true })
     }
     await refreshFromLocal()
   }
+  // Takes the invoice's vouchers with it, or its amount would stay in the books.
   async function deleteBill(id) {
+    const bill = await db.bills.get(id)
+    if (!bill) return
+    const all = await liveVouchers()
+    const linked = [findInvoiceVoucher(bill, all), ...all.filter(v => isCollectionVoucher(v, bill))].filter(Boolean)
+    if (linked.some(v => blockedByClosing(voucherPeriodDate(v)))) return
+    for (const v of linked) await queueWrite('vouchers', 'delete', { id: v.id }, { silent: true })
     await queueWrite('bills', 'delete', { id })
     await refreshFromLocal()
   }
@@ -644,69 +670,93 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
   // the original app (which never touched accounting at all), creating an
   // invoice here auto-posts a matching voucher — Dr Cash for Cash, Dr
   // Accounts Receivable for Credit; Cr Sales Revenue for the total —
-  // same "auto-post on create only" reasoning addBill already uses,
-  // not on every subsequent edit.
-  async function addSalesInvoice(invoice, items) {
-    const id = crypto.randomUUID()
-    const date = invoice.date || todayLocal()
-    if (blockedByClosing(date)) return null
-    const total = items.reduce((s, it) => s + Number(it.amount || 0), 0)
-
-    // Invoice and line items are written BEFORE the voucher, deliberately
-    // — same reasoning as addPosSale: if this function gets interrupted
-    // partway through, a not-yet-posted invoice is a far safer thing to
-    // be left with than an accounting voucher with no invoice behind it.
-    const invRec = { id, userId, createdAt: new Date().toISOString(), reference: null, ...invoice, date }
-    await queueWrite('invoices', 'insert', invRec)
+  // and editing or deleting the invoice keeps that voucher in step.
+  // A line left without an amount sells at the product's price. Worked out
+  // once, on saving, so the books get it and a later price change doesn't
+  // rewrite old sales.
+  function priced(items) {
+    return items.map(it => {
+      const price = Number(products.find(p => p.id === it.productId)?.unitPrice) || 0
+      return { ...it, amount: it.amount ?? Math.round(Number(it.quantity) * price * 100) / 100 }
+    })
+  }
+  const saleTotal = items => Math.round(items.reduce((s, it) => s + Number(it.amount || 0), 0) * 100) / 100
+  const findSalesVoucher = (inv, all) => (inv.reference ? all.find(v => v.type === 'sales' && v.number === inv.reference && v.reference === inv.reference) : undefined)
+  function salesVoucherFields(inv, total) {
+    const cashAccount = coaName('Cash', null, accounts)
+    const debitAccount = inv.paymentType === 'Credit' ? (coaName('Accounts Receivable', null, accounts) || cashAccount) : cashAccount
+    return {
+      date: inv.date,
+      memo: `Sales invoice${inv.referenceNo ? ` ${inv.referenceNo}` : ''}${inv.client ? ` — ${inv.client}` : ''}`,
+      entries: [
+        { account: debitAccount, description: 'Sales invoice', debit: total, credit: 0 },
+        { account: coaName('Sales Revenue', 'Service Revenue', accounts), description: 'Sales invoice', debit: 0, credit: total },
+      ],
+    }
+  }
+  // Posts a sale's voucher and links the two. Written after the sale itself:
+  // if this is interrupted, a sale not yet in the books is a safer thing to be
+  // left with than a voucher with no sale behind it.
+  async function postSalesVoucher(inv, total) {
+    const number = nextVoucherNumber('sales', inv.date, await liveVouchers())
+    if (await insertVoucherRecord({ type: 'sales', number, reference: number, ...salesVoucherFields(inv, total) }, { silent: true })) {
+      await queueWrite('invoices', 'update', { ...inv, reference: number })
+    }
+  }
+  async function insertInvoiceItems(invoiceId, items) {
     for (const item of items) {
       await queueWrite('invoiceItems', 'insert', {
         id: crypto.randomUUID(), userId, createdAt: new Date().toISOString(),
-        invoiceId: id, productId: item.productId, quantity: item.quantity, amount: item.amount ?? null,
+        invoiceId, productId: item.productId, quantity: item.quantity, amount: item.amount,
       })
     }
+  }
 
-    if (total > 0) {
-      const cashAccount = coaName('Cash', null, accounts)
-      const arAccount = coaName('Accounts Receivable', null, accounts)
-      const revAccount = coaName('Sales Revenue', 'Service Revenue', accounts)
-      const debitAccount = invoice.paymentType === 'Credit' ? (arAccount || cashAccount) : cashAccount
-      const number = nextVoucherNumber('sales', date, vouchers)
-      await insertVoucherRecord({
-        type: 'sales',
-        number,
-        date,
-        memo: `Sales invoice${invoice.referenceNo ? ` ${invoice.referenceNo}` : ''}${invoice.client ? ` — ${invoice.client}` : ''}`,
-        reference: number,
-        entries: [
-          { account: debitAccount, description: 'Sales invoice', debit: total, credit: 0 },
-          { account: revAccount, description: 'Sales invoice', debit: 0, credit: total },
-        ],
-      }, { silent: true })
-      // Link the invoice back to its voucher now that the voucher
-      // actually exists — a second small update rather than something
-      // the very first insert depended on succeeding.
-      await queueWrite('invoices', 'update', { ...invRec, reference: number })
-    }
-
+  async function addSalesInvoice(invoice, rawItems) {
+    const id = crypto.randomUUID()
+    const date = invoice.date || todayLocal()
+    if (blockedByClosing(date)) return null
+    const items = priced(rawItems)
+    const inv = { id, userId, createdAt: new Date().toISOString(), reference: null, ...invoice, date }
+    await queueWrite('invoices', 'insert', inv)
+    await insertInvoiceItems(id, items)
+    const total = saleTotal(items)
+    if (total > 0) await postSalesVoucher(inv, total)
     await refreshFromLocal()
     return id
   }
 
-  async function updateSalesInvoice(id, patch, items) {
+  // The books follow the sale: its voucher is updated, added or removed to
+  // match. Refused as a whole if that voucher is in a closed period.
+  async function updateSalesInvoice(id, patch, rawItems) {
     const existing = await db.invoices.get(id)
     if (!existing) { fail(null, 'Could not update invoice'); return }
-    await queueWrite('invoices', 'update', { ...existing, ...patch, id })
+    const inv = { ...existing, ...patch, id }
+    const voucher = findSalesVoucher(existing, await liveVouchers())
+    if (blockedByClosing(inv.date) || (voucher && blockedByClosing(voucherPeriodDate(voucher)))) return
 
-    if (items) {
-      const oldItems = invoiceItems.filter(it => it.invoiceId === id)
+    const oldItems = (await liveRowsFor('invoiceItems', userId)).filter(it => it.invoiceId === id)
+    const items = priced(rawItems || oldItems)
+    await queueWrite('invoices', 'update', inv)
+    if (rawItems) {
       for (const it of oldItems) await queueWrite('invoiceItems', 'delete', { id: it.id })
-      for (const item of items) {
-        await queueWrite('invoiceItems', 'insert', {
-          id: crypto.randomUUID(), userId, createdAt: new Date().toISOString(),
-          invoiceId: id, productId: item.productId, quantity: item.quantity, amount: item.amount ?? null,
-        })
-      }
+      await insertInvoiceItems(id, items)
     }
+    const total = saleTotal(items)
+    if (voucher && total > 0) await queueWrite('vouchers', 'update', { ...voucher, ...salesVoucherFields(inv, total) }, { silent: true })
+    else if (voucher) await queueWrite('vouchers', 'delete', { id: voucher.id }, { silent: true })
+    else if (total > 0) await postSalesVoucher(inv, total)
+    await refreshFromLocal()
+  }
+
+  async function deleteSalesInvoice(id) {
+    const inv = await db.invoices.get(id)
+    if (!inv) return
+    const voucher = findSalesVoucher(inv, await liveVouchers())
+    if (voucher && blockedByClosing(voucherPeriodDate(voucher))) return
+    if (voucher) await queueWrite('vouchers', 'delete', { id: voucher.id }, { silent: true })
+    for (const it of (await liveRowsFor('invoiceItems', userId)).filter(it => it.invoiceId === id)) await queueWrite('invoiceItems', 'delete', { id: it.id })
+    await queueWrite('invoices', 'delete', { id })
     await refreshFromLocal()
   }
 
@@ -806,7 +856,7 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
 
     const voucherId = await insertVoucherRecord({
       type: 'general',
-      number: nextVoucherNumber('general', closedThrough, vouchers),
+      number: nextVoucherNumber('general', closedThrough, await liveVouchers()),
       date: closedThrough,
       posted: true,
       reference: '', memo: `Closing entry through ${closedThrough}`, payee: '', payeeTin: '', payeeAddress: '', clientId: '',
@@ -872,13 +922,6 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
     if (!isDateLocked(date)) return false
     fail(null, LOCKED_MSG)
     return true
-  }
-
-  async function deleteSalesInvoice(id) {
-    const items = invoiceItems.filter(it => it.invoiceId === id)
-    for (const it of items) await queueWrite('invoiceItems', 'delete', { id: it.id })
-    await queueWrite('invoices', 'delete', { id })
-    await refreshFromLocal()
   }
 
   // ---- Report a Problem ----
