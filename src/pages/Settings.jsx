@@ -5,11 +5,12 @@ import { getInstallState, promptInstall } from '../lib/installPrompt'
 import { clearLocalDb } from '../lib/db'
 import { stopSync } from '../lib/sync'
 import { Save, LogOut, Cloud, Smartphone, X, RotateCcw, Plus, Trash2, Shield, Sun, Moon, Palette, AlertTriangle, Check, Contrast, PanelLeft, PanelLeftClose, GraduationCap } from 'lucide-react'
-import { formatTin, normalizeTin, generateSalt, hashSecret } from '../utils'
+import { formatTin, normalizeTin, generateSalt, hashSecret, verifySecret } from '../utils'
 import { useTheme, ACCENT_PRESETS } from '../lib/theme.jsx'
 import { useTutorial } from '../lib/tutorial.jsx'
 import { isValidHex, checkAccentAccessibility, pickReadableTextColor } from '../lib/colorUtils'
 import BackupRestore from '../components/BackupRestore.jsx'
+import DeleteModal from '../components/DeleteModal.jsx'
 import VoucherPasswords from '../components/VoucherPasswords.jsx'
 
 // Mirrors App.jsx's NAV ids/labels for the per-tab permission checkboxes
@@ -147,20 +148,22 @@ export default function Settings({ userEmail }) {
   // text field. ──
   const [newDeletePassword, setNewDeletePassword] = useState('')
 
-  async function setDeletePassword() {
-    if (!newDeletePassword.trim()) return
-    const salt = form.pwSalt || generateSalt()
-    const deletePasswordHash = await hashSecret(newDeletePassword, salt)
-    const updated = { ...form, deletePasswordHash, deletePassword: '', pwSalt: salt }
-    setForm(updated)
-    persist(updated)
-    setNewDeletePassword('')
-  }
+  const [currentDeletePassword, setCurrentDeletePassword] = useState('')
+  const [deletePasswordError, setDeletePasswordError] = useState('')
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false)
 
-  function clearDeletePassword() {
-    const updated = { ...form, deletePasswordHash: '', deletePassword: '' }
+  // Changing or clearing it asks for the current one first, or it would
+  // protect nothing from whoever has this page open.
+  async function saveDeletePassword(next) {
+    if (settings.deletePasswordHash && !(await verifySecret(currentDeletePassword, settings.pwSalt, settings.deletePasswordHash))) {
+      setDeletePasswordError('The current password is incorrect.')
+      return
+    }
+    const salt = form.pwSalt || generateSalt()
+    const updated = { ...form, deletePasswordHash: next ? await hashSecret(next, salt) : '', deletePassword: '', pwSalt: salt }
     setForm(updated)
     persist(updated)
+    setNewDeletePassword(''); setCurrentDeletePassword(''); setDeletePasswordError('')
   }
 
   // ── Team Members: persists immediately on every change, same reasoning
@@ -684,7 +687,7 @@ export default function Settings({ userEmail }) {
             <div style={{ fontSize: 11.5, color: 'var(--text-3)', marginTop: 2, lineHeight: 1.5 }}>
               On by default. Turning this off doesn't limit who on your team can see what — that's
               controlled by Team Members above — this is specifically about whether the AI
-              assistant itself is shown actual peso amounts at all. Applies to everyone using this
+              assistant itself is shown actual peso amounts or your clients' names, TINs and emails at all. Applies to everyone using this
               account, saves immediately.
             </div>
           </span>
@@ -770,21 +773,26 @@ export default function Settings({ userEmail }) {
 
         <VoucherPasswords />
 
-        <div className="form-group" style={{ marginBottom: 14, maxWidth: 320 }}>
+        <div className="form-group" style={{ marginBottom: 14, maxWidth: 460 }}>
           <label className="form-label">Other deletions password <span style={{ color: 'var(--text-3)', fontWeight: 400 }}>(optional)</span></label>
           <div style={{ fontSize: 11.5, color: form.deletePasswordHash ? 'var(--green)' : 'var(--text-3)', marginBottom: 6 }}>
             {form.deletePasswordHash ? 'A password is currently set.' : 'No password set.'}
           </div>
           <div style={{ display: 'flex', gap: 8 }}>
+            {form.deletePasswordHash && (
+              <input className="form-input" type="password" value={currentDeletePassword} placeholder="Current password"
+                onChange={e => { setCurrentDeletePassword(e.target.value); setDeletePasswordError('') }} />
+            )}
             <input className="form-input" type="password" value={newDeletePassword}
-              onChange={e => setNewDeletePassword(e.target.value)}
-              onKeyDown={e => e.key === 'Enter' && setDeletePassword()}
-              placeholder={form.deletePasswordHash ? 'New password to change it' : 'Set a password'} />
-            <button className="btn btn-ghost btn-sm" onClick={setDeletePassword} disabled={!newDeletePassword.trim()}>Set</button>
-            {form.deletePasswordHash && <button className="btn btn-ghost btn-sm" onClick={clearDeletePassword}>Clear</button>}
+              onChange={e => { setNewDeletePassword(e.target.value); setDeletePasswordError('') }}
+              onKeyDown={e => e.key === 'Enter' && newDeletePassword.trim() && saveDeletePassword(newDeletePassword)}
+              placeholder={form.deletePasswordHash ? 'New password' : 'Set a password'} />
+            <button className="btn btn-ghost btn-sm" onClick={() => saveDeletePassword(newDeletePassword)} disabled={!newDeletePassword.trim()}>Set</button>
+            {form.deletePasswordHash && <button className="btn btn-ghost btn-sm" onClick={() => saveDeletePassword('')} disabled={!currentDeletePassword}>Clear</button>}
           </div>
+          {deletePasswordError && <div style={{ fontSize: 12, color: 'var(--red)', marginTop: 6 }}>{deletePasswordError}</div>}
           <div style={{ fontSize: 11, color: 'var(--text-3)', marginTop: 4 }}>
-            Asked for when deleting a sale or a stock entry, and for "Replace everything" in Restore.
+            Asked for when deleting an invoice, a sale or a stock entry, for "Delete All My Data", and for "Replace everything" in Restore.
             (Vouchers have their own passwords, above.) Stored as a
             salted hash, not in plain text — saves immediately, no need to click "Save
             Settings" below for this field.
@@ -821,13 +829,16 @@ export default function Settings({ userEmail }) {
           </div>
         </div>
 
-        <button className="btn btn-danger btn-sm" onClick={() => {
-          if (confirm('Delete all accounts, clients, vouchers and invoices? This cannot be undone.')) {
-            deleteAllData()
-          }
-        }}>
+        <button className="btn btn-danger btn-sm" onClick={() => setConfirmDeleteAll(true)}>
           Delete All My Data
         </button>
+        {confirmDeleteAll && (
+          <DeleteModal title="Delete All My Data" confirmLabel="Delete everything" typeToConfirm="DELETE" onClose={() => setConfirmDeleteAll(false)}
+            onConfirm={() => { deleteAllData(); setConfirmDeleteAll(false) }}>
+            This removes <strong>every</strong> voucher, account, client, invoice, sale, product, stock and production record, template and closed
+            period, on all your devices. Company details, passwords and Team Members stay. It can't be undone, so download a backup first.
+          </DeleteModal>
+        )}
       </div>
       )}
     </div>

@@ -140,13 +140,14 @@ export default function Production() {
     const chronological = [...productionEntries].sort((a, b) =>
       (a.date || '').localeCompare(b.date || '') || (a.createdAt || '').localeCompare(b.createdAt || ''))
     const byEntry = {}
-    const running = {}
+    // Starts from what was on hand before using the app, like Raw Materials.
+    const running = Object.fromEntries(products.map(p => [p.id, Number(p.openingStock) || 0]))
     chronological.forEach(e => {
       running[e.productId] = (running[e.productId] || 0) + Number(e.quantity)
       byEntry[e.id] = running[e.productId]
     })
     return { runningBalanceByEntry: byEntry, currentBalanceByProduct: running }
-  }, [productionEntries])
+  }, [productionEntries, products])
 
   const filtered = useMemo(() => {
     let rows = productionEntries

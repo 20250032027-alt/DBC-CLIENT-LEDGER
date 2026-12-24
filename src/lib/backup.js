@@ -9,7 +9,7 @@
 // Member passwords — an Excel file gets emailed and copied around) and
 // receipt attachments (those are files, not spreadsheet data).
 //
-import { findDuplicateAccount } from '../utils'
+import { findDuplicateAccount } from '../utils.js'
 
 // These functions take the SheetJS module as an argument, so they work
 // both in the app (loaded on demand) and in tests.
@@ -108,7 +108,7 @@ export function buildBackupWorkbook(XLSX, data, meta = {}) {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(srows), SETTINGS_SHEET)
 
   const about = [
-    ['Format', BACKUP_FORMAT], ['Version', BACKUP_VERSION], ['Company', meta.company || ''], ['Created', meta.createdAt || new Date().toISOString()],
+    ['Format', BACKUP_FORMAT], ['Version', BACKUP_VERSION], ['Company', meta.company || ''], ['Created', meta.createdAt || new Date().toISOString()], ['Account', meta.accountId || ''],
     [], ['What it contains', 'Records'],
     ...BACKUP_TABLES.map(([key, sheet]) => [sheet, counts[key]]),
     [], ['Notes', ''],
@@ -140,7 +140,7 @@ export function readBackupWorkbook(XLSX, wb) {
   }
   const version = Number(field('Version'))
   if (!(version >= 1 && version <= BACKUP_VERSION)) errors.push(`This backup was made by a newer version of the app (format ${field('Version')}). Please update the app first.`)
-  const meta = { company: field('Company') || '', createdAt: field('Created') || '', version }
+  const meta = { company: field('Company') || '', createdAt: field('Created') || '', accountId: field('Account') || '', version }
 
   const tables = {}
   for (const [key, name] of BACKUP_TABLES) {
@@ -201,6 +201,35 @@ function readVouchers(XLSX, ws, errors) {
       debit: r.Debit === '' ? '' : String(r.Debit), credit: r.Credit === '' ? '' : String(r.Credit) })
   })
   return [...byId.values()]
+}
+
+// ── Another account's backup ─────────────────────────────────────────────
+// Record ids are unique across the whole database. Restoring one client's
+// backup into another client's account with the same ids would be refused, or,
+// done by the admin, would MOVE the first client's records to the second.
+// So a backup from elsewhere gets new ids. They're worked out from the old id
+// and this account, so restoring the same file twice still adds nothing.
+// Older files don't say whose they are: treated as another account's when
+// none of their records exist here.
+export async function adoptBackup(backup, current, accountId) {
+  const ids = new Set(Object.values(backup.tables).flatMap(rows => rows.map(r => r.id)).filter(Boolean))
+  const here = new Set(BACKUP_TABLES.flatMap(([key]) => (current[key] || []).map(r => r.id)))
+  const foreign = backup.meta.accountId ? backup.meta.accountId !== accountId : ![...ids].some(id => here.has(id))
+  if (!foreign || !ids.size) return { ...backup, foreign: false }
+
+  const next = new Map()
+  for (const id of ids) {
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${accountId}:${id}`))).slice(0, 16)
+    bytes[6] = (bytes[6] & 0x0f) | 0x50; bytes[8] = (bytes[8] & 0x3f) | 0x80 // a valid UUID
+    const h = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('')
+    next.set(id, `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`)
+  }
+  const walk = v => (typeof v === 'string' ? next.get(v) ?? v : Array.isArray(v) ? v.map(walk)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v)
+  const tables = walk(backup.tables)
+  // Receipts are files in the other account's folder, which this one can't open.
+  for (const v of tables.vouchers || []) delete v.attachments
+  return { ...backup, tables, foreign: true }
 }
 
 // ── Plan ─────────────────────────────────────────────────────────────────

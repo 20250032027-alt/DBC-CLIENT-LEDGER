@@ -511,7 +511,7 @@ function AppShell({ userEmail, bypassApprovalGate }) {
           }}>
             <AlertCircle size={14} style={{ flexShrink: 0, marginTop: 1 }} />
             <div style={{ flex: 1 }}>
-              {conflicts.length} change{conflicts.length > 1 ? 's' : ''} from another device took priority over an offline edit made on this one:
+              {conflicts.length} change{conflicts.length > 1 ? 's need' : ' needs'} a look:
               <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
                 {conflicts.slice(0, 5).map(c => <li key={c.id}>{c.message}</li>)}
               </ul>

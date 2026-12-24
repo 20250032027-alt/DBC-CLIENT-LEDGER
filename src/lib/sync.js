@@ -165,7 +165,11 @@ function isMissingTable(error) {
   return !!error && (error.code === 'PGRST205' || error.code === '42P01' || /could not find the table/i.test(error.message || ''))
 }
 
-function isPermanentError(error) {
+// Refused by the security rules (42501): final if someone is signed in, since
+// the record belongs to another account. Signed out, it may work after they
+// sign in again. It used to be retried forever, blocking everything behind it.
+async function isPermanentError(error) {
+  if (error?.code === '42501') return !!(await supabase.auth.getSession()).data?.session
   return !!(error && error.code && PERMANENT_ERROR_CODES.has(error.code))
 }
 
@@ -208,7 +212,7 @@ async function pushOutbox(uid) {
         if (error) throw error
       }
     } catch (err) {
-      if (!isPermanentError(err)) {
+      if (!(await isPermanentError(err))) {
         // Network drop, expired session, or anything else that might
         // genuinely succeed later — stop here exactly as before.
         // Remaining entries (including this one) stay queued in order
