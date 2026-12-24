@@ -456,6 +456,26 @@ export function vatInside(total, settings) {
   const rate = Number(settings?.vatRate ?? 12) || 0
   return Math.round((total - Math.round((total / (1 + rate / 100)) * 100) / 100) * 100) / 100
 }
+// How one Bulk Import row is split. "Vat" means one of two things, decided by
+// the account chosen for it:
+// - Input VAT (an asset): VAT a supplier charged us, which we claim back. The
+//   full amount leaves cash, and the expense is what's left after the VAT.
+//   1,120 with 120 Vat = Dr expense 1,000, Dr Input VAT 120, Cr cash 1,120.
+// - Anything else (e.g. Withholding Tax Payable): tax held back, so only the
+//   rest of the money moves.
+export function importRowAmounts({ isDisbursement, debitAmount = 0, vat = 0, cash = 0, claimsInputVat = false }) {
+  const cents = x => Math.round((x || 0) * 100) / 100
+  if (isDisbursement && claimsInputVat && vat > 0) {
+    const gross = debitAmount || cents(cash + vat)
+    return { debit: Math.max(cents(gross - vat), 0), taxDebit: vat, taxCredit: 0, credit: gross }
+  }
+  return isDisbursement
+    ? { debit: debitAmount, taxDebit: 0, taxCredit: vat, credit: cash }
+    : { debit: cash, taxDebit: vat, taxCredit: 0, credit: debitAmount }
+}
+export function isInputVatAccount(accounts, name) {
+  return findAccount(accounts, name)?.type === 'asset' && /input\s*(vat|tax)|vat\s*input/i.test(name || '')
+}
 export function findInvoiceVoucher(bill, vouchers = []) {
   const receivable = v => (v.entries || []).some(e => Math.abs(parseFloat(e.debit || 0) - parseFloat(bill.total || 0)) < 0.005)
   return vouchers.find(v => bill.number && v.reference === bill.number && !(v.memo || '').startsWith('Collection for '))

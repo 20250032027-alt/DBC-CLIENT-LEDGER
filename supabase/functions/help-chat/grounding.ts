@@ -84,6 +84,11 @@ the one concept almost every question eventually comes back to.
   any voucher (confirmation + deletion password if set). A voucher whose
   debits and credits don't match can't be posted until it's fixed
 - Each line's description is the **payee** only
+- **Vat column, Disbursement Journal**: goes to **Input VAT** by default (tax
+  claimed back). 1,120 with 120 Vat becomes 1,000 expense, 120 Input VAT and
+  1,120 out of cash. If a withholding account is picked instead, it's treated
+  as tax held back: 1,120 expense, 120 owed, 1,000 out of cash. Vouchers
+  imported before this change keep their original entries
 
 # No duplicate accounts
 
