@@ -8,7 +8,7 @@ import {
   voucherTotals, postedOnly, buildLedger, buildFinancialSections, foldBillingIntoSections,
   excludeClosingEntries, canonicalEntries, findAccount, coaTypeToSection, subsidiaryKind,
   buildSubsidiaryLedger, buildAging, isoDate, todayLocal, nextVoucherNumber, nextBillNumber,
-  vatInside, htmlSafe, deletionLock, salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
+  importRowAmounts, isInputVatAccount, vatInside, htmlSafe, deletionLock, salesTaxSummary, isTaxSettlement, withholdingBase, isCashAccount, incomeFor, invoiceEntries,
   findInvoiceVoucher, findDuplicateAccount, duplicateAccountGroups, voucherContentKey, voucherLock, checkVoucherPassword,
   hashSecret, formatTin, normalizeTin, buildDataSummary,
 } from '../src/utils.js'
@@ -464,4 +464,28 @@ test('Sales prices include VAT, so it is taken out of the total', () => {
   assert.equal(vatInside(100, { taxScheme: 'vat', vatRate: 12 }), 10.71) // 89.29 + 10.71
   assert.equal(vatInside(1120, { taxScheme: 'vat', vatRate: 0 }), 0)
   assert.equal(vatInside(1120, { taxScheme: 'percentage', vatRate: 12 }), 0)
+})
+
+describe('Bulk Import: the Vat column', () => {
+  const row = { debitAmount: 1120, vat: 120, cash: 1000 }
+  const balanced = a => Math.abs(a.debit + a.taxDebit - a.taxCredit - a.credit) < 0.005
+  test('disbursement with Input VAT: claimed back, and the full amount leaves cash', () => {
+    assert.deepEqual(importRowAmounts({ ...row, isDisbursement: true, claimsInputVat: true }), { debit: 1000, taxDebit: 120, taxCredit: 0, credit: 1120 })
+  })
+  test('disbursement with a withholding account: held back, as before', () => {
+    assert.deepEqual(importRowAmounts({ ...row, isDisbursement: true }), { debit: 1120, taxDebit: 0, taxCredit: 120, credit: 1000 })
+  })
+  test('receipts are unchanged', () => {
+    assert.deepEqual(importRowAmounts({ ...row, isDisbursement: false, claimsInputVat: true }), { debit: 1000, taxDebit: 120, taxCredit: 0, credit: 1120 })
+  })
+  test('rows without Vat, and centavos, still balance', () => {
+    assert.deepEqual(importRowAmounts({ debitAmount: 500, cash: 500, isDisbursement: true, claimsInputVat: true }), { debit: 500, taxDebit: 0, taxCredit: 0, credit: 500 })
+    assert.ok(balanced(importRowAmounts({ debitAmount: 2364.83, vat: 283.78, cash: 2081.05, isDisbursement: true, claimsInputVat: true })))
+  })
+  test('Input VAT is recognised by name and type', () => {
+    const chart = [{ name: 'Input VAT', type: 'asset' }, { name: 'VAT Payable', type: 'liability' }]
+    assert.equal(isInputVatAccount(chart, 'input vat'), true)
+    assert.equal(isInputVatAccount(chart, 'VAT Payable'), false)
+    assert.equal(isInputVatAccount(chart, ''), false)
+  })
 })

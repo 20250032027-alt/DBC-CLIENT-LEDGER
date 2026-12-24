@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, fmtDate, htmlSafe, voucherTotals, VOUCHER_TITLE, nextVoucherNumber, formatTin, normalizeTin, subsidiaryKindOf, findClientByName, todayLocal, voucherLock, checkVoucherPassword, VOUCHER_ACTIONS, voucherContentKey } from '../utils'
+import { fmt, fmtDate, htmlSafe, findAccount, importRowAmounts, isInputVatAccount, voucherTotals, VOUCHER_TITLE, nextVoucherNumber, formatTin, normalizeTin, subsidiaryKindOf, findClientByName, todayLocal, voucherLock, checkVoucherPassword, VOUCHER_ACTIONS, voucherContentKey } from '../utils'
 import { Plus, X, Trash2, Pencil, Search, CheckCircle, AlertCircle, FileText, Download, BookMarked, ChevronDown, ChevronUp, Delete, Calculator, Printer, Paperclip, Loader2, ExternalLink, Lock } from 'lucide-react'
 import { showToast } from '../lib/toast'
 import { compressAttachment } from '../lib/compressAttachment'
@@ -99,6 +99,7 @@ const IMPORT_SUBHEADER_ROW = ['', '', '', '', '', '', '', '', 'Debit', 'Credit']
 async function downloadVoucherImportTemplate(journalType, accounts, taxAccountName) {
   const XLSX = await import('xlsx')
   const isDisbursement = journalType === 'cash disbursement'
+  const claims = isDisbursement && isInputVatAccount(accounts, taxAccountName)
 
   const sampleRow = isDisbursement
     ? ['SI#001', '', 'Cugman Golden Petron Service Station', '103-312-661-00000',
@@ -122,11 +123,17 @@ async function downloadVoucherImportTemplate(journalType, accounts, taxAccountNa
     { Field: 'Payee', Notes: 'Name of the person or entity being paid / received from' },
     { Field: 'TIN No.', Notes: "Optional — payee's BIR Tax Identification Number" },
     { Field: 'Address', Notes: "Optional — payee's address" },
-    { Field: 'Debit Amount', Notes: `The full/gross amount — posted as a debit to the "Account Title (Debit)" account` },
-    { Field: 'Vat', Notes: taxAccountName
+    { Field: 'Debit Amount', Notes: claims
+        ? 'The full amount paid, including VAT. All of it comes out of the "Account Title (Credit)" account'
+        : `The full/gross amount — posted as a debit to the "Account Title (Debit)" account` },
+    { Field: 'Vat', Notes: claims
+        ? `The VAT the supplier charged — claimed back in "${taxAccountName}". The rest is the expense. Leave 0 or blank if none.`
+        : taxAccountName
         ? `The withheld/tax portion — posted to "${taxAccountName}" (set per import). Leave 0 or blank if none.`
         : 'The withheld/tax portion, if any. Pick which account this posts to when you upload (leave 0/blank if none apply).' },
-    { Field: 'Cash', Notes: 'Debit Amount minus Vat — the actual cash amount. Must equal Debit Amount − Vat.' },
+    { Field: 'Cash', Notes: claims
+        ? 'Debit Amount minus Vat — the cost before VAT, posted as the expense. Must equal Debit Amount − Vat.'
+        : 'Debit Amount minus Vat — the actual cash amount. Must equal Debit Amount − Vat.' },
     { Field: 'Account Title (Debit)', Notes: isDisbursement ? 'The expense/asset account being debited, e.g. "Fuel, Oil & Gas"' : 'Usually "Cash" or "Bank" — must match your Chart of Accounts' },
     { Field: 'Account Title (Credit)', Notes: isDisbursement ? 'Usually "Cash" or "Bank" — must match your Chart of Accounts' : 'The revenue/income account being credited, e.g. "Sales Revenue"' },
     { Field: '', Notes: '' },
@@ -175,6 +182,7 @@ function parseVoucherImportRows(aoa, journalType, taxAccountName, accounts, clie
 
   const dataStart = headerRowIdx + 2
   const isDisbursement = journalType === 'cash disbursement'
+  const claimsInputVat = isInputVatAccount(accounts, taxAccountName)
   const entries = []
   // Account names the sheet uses that this company doesn't have yet,
   // de-duplicated — shown as one clear list with a one-click "add these",
@@ -251,16 +259,11 @@ function parseVoucherImportRows(aoa, journalType, taxAccountName, accounts, clie
     // row contributes only a debit, or only a credit, if that's what's
     // on the sheet; the voucher doesn't force every row to balance on
     // its own the way a normal manually-entered voucher would.
-    if (isDisbursement) {
-      if (!!accountDebit !== !!accountCredit) oneSidedRows++
-      if (accountDebit) entries.push(line(accountDebit, safeDebit, 0))
-      if (vatAmount > 0 && taxAccountName) entries.push(line(taxAccountName, 0, vatAmount))
-      if (accountCredit) entries.push(line(accountCredit, 0, safeCash))
-    } else {
-      if (accountDebit) entries.push(line(accountDebit, safeCash, 0))
-      if (vatAmount > 0 && taxAccountName) entries.push(line(taxAccountName, vatAmount, 0))
-      if (accountCredit) entries.push(line(accountCredit, 0, safeDebit))
-    }
+    const amounts = importRowAmounts({ isDisbursement, debitAmount: safeDebit, vat: vatAmount, cash: safeCash, claimsInputVat })
+    if (isDisbursement && !!accountDebit !== !!accountCredit) oneSidedRows++
+    if (accountDebit) entries.push(line(accountDebit, amounts.debit, 0))
+    if (vatAmount > 0 && taxAccountName) entries.push(line(taxAccountName, amounts.taxDebit, amounts.taxCredit))
+    if (accountCredit) entries.push(line(accountCredit, 0, amounts.credit))
   }
 
   const clientNote = clientNames.size
@@ -292,16 +295,21 @@ function guessAccountType(name, side, journalType) {
 // needs no clicking. Companies name it differently ("VAT Payable", "Output
 // VAT", "Output Tax"...), and an exact "VAT Payable" match used to be the
 // only thing recognized — anything else silently started on None.
-function guessTaxAccount(accounts) {
+// Disbursements use Input VAT: the VAT on what we buy is claimed back. There's
+// no fallback to VAT Payable, which would record it as tax we owe.
+function guessTaxAccount(accounts, journalType) {
+  if (journalType === 'cash disbursement') {
+    return findAccount(accounts, 'Input VAT')?.name || accounts.find(a => isInputVatAccount(accounts, a.name))?.name || ''
+  }
   const byName = re => accounts.find(a => re.test(a.name || ''))?.name
   return byName(/vat\s*payable/i)
     || accounts.find(a => a.type === 'liability' && /output\s*(vat|tax)|vat\s*output/i.test(a.name || ''))?.name
     || ''
 }
 
-function ImportVouchersModal({ accounts, clients, vouchers, onImport, onAddAccount, onClose }) {
+function ImportVouchersModal({ settings, accounts, clients, vouchers, onImport, onAddAccount, onClose }) {
   const [journalType, setJournalType] = useState('cash disbursement')
-  const [taxAccountName, setTaxAccountName] = useState(() => guessTaxAccount(accounts))
+  const [taxAccountName, setTaxAccountName] = useState(() => guessTaxAccount(accounts, 'cash disbursement'))
   const [taxTouched, setTaxTouched] = useState(false)
   // The uploaded sheet itself is kept, and the preview is re-checked from it
   // whenever the journal type or tax account changes. Previously changing
@@ -318,10 +326,20 @@ function ImportVouchersModal({ accounts, clients, vouchers, onImport, onAddAccou
   // once they arrive, unless the person has already chosen something.
   useEffect(() => {
     if (!taxTouched && !taxAccountName) {
-      const guess = guessTaxAccount(accounts)
+      const guess = guessTaxAccount(accounts, journalType)
       if (guess) setTaxAccountName(guess)
     }
-  }, [accounts, taxTouched, taxAccountName])
+  }, [accounts, taxTouched, taxAccountName, journalType])
+
+  // The two journals use the Vat column differently, so each starts from its own account.
+  function changeJournal(type) {
+    setJournalType(type)
+    setTaxAccountName(guessTaxAccount(accounts, type))
+    setTaxTouched(false)
+  }
+  const isDisbursement = journalType === 'cash disbursement'
+  const claimsInputVat = isDisbursement && isInputVatAccount(accounts, taxAccountName)
+  const needsInputVat = isDisbursement && !guessTaxAccount(accounts, journalType)
 
   const parsed = useMemo(
     () => (sheet ? parseVoucherImportRows(sheet.aoa, journalType, taxAccountName, accounts, clients, vouchers) : null),
@@ -405,7 +423,7 @@ function ImportVouchersModal({ accounts, clients, vouchers, onImport, onAddAccou
             <div className="form-grid" style={{ marginBottom: 14 }}>
               <div className="form-group">
                 <label className="form-label">Journal Type</label>
-                <select className="form-select" value={journalType} onChange={e => setJournalType(e.target.value)}>
+                <select className="form-select" value={journalType} onChange={e => changeJournal(e.target.value)}>
                   <option value="cash disbursement">Disbursement Journal</option>
                   <option value="cash receipt">Receipt Journal</option>
                 </select>
@@ -418,6 +436,17 @@ function ImportVouchersModal({ accounts, clients, vouchers, onImport, onAddAccou
                 </select>
               </div>
             </div>
+
+            {isDisbursement && taxAccountName && (
+              <div style={{ fontSize: 12.5, color: 'var(--text-2)', marginBottom: 12, lineHeight: 1.5 }}>
+                {claimsInputVat
+                  ? <>Vat is <strong>claimed back</strong>: 1,120 with 120 Vat becomes 1,000 expense and 120 {taxAccountName}, and the full 1,120 comes out of cash.</>
+                  : <>Vat is treated as <strong>tax you held back</strong>: 1,120 with 120 Vat becomes 1,120 expense and 120 owed in {taxAccountName}, and 1,000 comes out of cash.</>}
+                {claimsInputVat && settings?.taxScheme === 'percentage' && (
+                  <div style={{ color: 'var(--amber)', marginTop: 4 }}>This company is set to Percentage Tax (Non-VAT). Non-VAT businesses usually can't claim Input VAT, so check with your accountant first.</div>
+                )}
+              </div>
+            )}
 
             <button className="btn btn-ghost btn-sm" style={{ marginBottom: 16 }} onClick={() => downloadVoucherImportTemplate(journalType, accounts, taxAccountName)}>
               <Download size={13} /> Download {journalType === 'cash disbursement' ? 'Disbursement' : 'Receipt'} Journal Template
@@ -478,7 +507,13 @@ function ImportVouchersModal({ accounts, clients, vouchers, onImport, onAddAccou
             {parsed?.vatWithoutTaxAccount > 0 && (
               <div style={{ fontSize: 12.5, color: 'var(--amber)', background: 'var(--amber-dim)', padding: '10px 12px', borderRadius: 'var(--radius-sm)', marginTop: 12, lineHeight: 1.5 }}>
                 <strong>{parsed.vatWithoutTaxAccount} row{parsed.vatWithoutTaxAccount !== 1 ? 's have' : ' has'} a Vat amount</strong> but no Tax / Withholding Account is selected above.
-                {!accounts.some(a => a.type === 'liability')
+                {needsInputVat ? (
+                  <div style={{ marginTop: 8 }}>
+                    <button className="btn btn-ghost btn-sm" onClick={() => onAddAccount({ code: '', name: 'Input VAT', type: 'asset', description: 'Creditable input VAT on purchases' })}>
+                      Add an Input VAT account
+                    </button>
+                  </div>
+                ) : !accounts.some(a => a.type === 'liability')
                   ? ' Add the account you use for it in Chart of Accounts (for example VAT Payable), then pick it in the dropdown.'
                   : ' Pick it in the dropdown — the preview updates automatically.'}
               </div>
@@ -2642,7 +2677,7 @@ export default function Vouchers() {
       )}
 
       {showImport && (
-        <ImportVouchersModal
+        <ImportVouchersModal settings={settings}
           accounts={accounts}
           clients={clients}
           vouchers={vouchers}
