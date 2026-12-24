@@ -9,6 +9,8 @@
 // Member passwords — an Excel file gets emailed and copied around) and
 // receipt attachments (those are files, not spreadsheet data).
 //
+import { findDuplicateAccount } from '../utils'
+
 // These functions take the SheetJS module as an argument, so they work
 // both in the app (loaded on demand) and in tests.
 
@@ -230,6 +232,15 @@ export function planRestore(backup, current, mode, { isDateLocked = () => false 
       // restored one gets the next free number instead.
       const usedNumbers = new Set((current.vouchers || []).map(v => v.number).filter(Boolean))
       add = add.map(v => (v.number && usedNumbers.has(v.number) ? (renumbered++, { ...v, number: null }) : v))
+    }
+    if (key === 'accounts') {
+      // A backup account with a new id but the same name (or code) as one
+      // already here would be a duplicate — keep the existing one instead.
+      const kept = [...(current.accounts || [])]
+      const ok = add.filter(a => { if (findDuplicateAccount(kept, a)) return false; kept.push(a); return true })
+      if (ok.length < add.length) reasons.push(`${add.length - ok.length} with the same name or code as an account already here`)
+      skipped += add.length - ok.length
+      add = ok
     }
     if (key === 'periodClosings') {
       // Adding a closing locks its period — only do it when its closing

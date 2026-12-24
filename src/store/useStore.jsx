@@ -1,9 +1,10 @@
-import { useState, useEffect, createContext, useContext, useCallback } from 'react'
+import { useState, useEffect, createContext, useContext, useCallback, useRef } from 'react'
 import { db, liveRowsFor } from '../lib/db'
+import { showToast } from '../lib/toast'
 import { supabase } from '../lib/supabase'
 import { queueWrite, initSync, stopSync, onSyncStatusChange, pendingCount, syncNow } from '../lib/sync'
 import { DEFAULT_ACCOUNTS } from './defaultAccounts'
-import { nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findAccount, canonicalEntries, todayLocal } from '../utils'
+import { nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findAccount, canonicalEntries, todayLocal, findDuplicateAccount, duplicateAccountMessage } from '../utils'
 
 const defaultSettings = {
   company: 'My Company',
@@ -885,29 +886,54 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
   }
 
   // ---- Accounts (Chart of Accounts) ----
-  async function addAccount(account) {
-    const id = crypto.randomUUID()
-    const rec = { id, userId, createdAt: new Date().toISOString(), ...account }
-    await queueWrite('accounts', 'insert', rec)
-    await refreshFromLocal()
-    return id
+  // No two accounts may share a name (any capitalization) or a code. Checked
+  // here so EVERY way of adding or renaming an account is covered, against
+  // what's actually saved on this device right now (not a possibly stale
+  // copy), and one write at a time so a double-click can't slip two through.
+  const accountWrites = useRef(Promise.resolve())
+  const oneAtATime = fn => (accountWrites.current = accountWrites.current.then(fn, fn))
+  const clean = a => ({ ...a, name: (a.name || '').trim(), code: String(a.code ?? '').trim() })
+
+  function addAccount(account) {
+    return oneAtATime(async () => {
+      const rec0 = clean(account)
+      const dup = findDuplicateAccount(await liveRowsFor('accounts', userId), rec0)
+      if (dup) { showToast(duplicateAccountMessage(dup), 'error', 6000); return null }
+      const id = crypto.randomUUID()
+      await queueWrite('accounts', 'insert', { id, userId, createdAt: new Date().toISOString(), ...rec0 })
+      await refreshFromLocal()
+      return id
+    })
   }
-  async function updateAccount(id, patch) {
-    const existing = await db.accounts.get(id)
-    if (!existing) { fail(null, 'Could not update account'); return }
-    await queueWrite('accounts', 'update', { ...existing, ...patch, id })
-    await refreshFromLocal()
+  function updateAccount(id, patch) {
+    return oneAtATime(async () => {
+      const existing = await db.accounts.get(id)
+      if (!existing) { fail(null, 'Could not update account'); return false }
+      const next = clean({ ...existing, ...patch, id })
+      const dup = findDuplicateAccount(await liveRowsFor('accounts', userId), next, id)
+      if (dup) { showToast(duplicateAccountMessage(dup), 'error', 6000); return false }
+      await queueWrite('accounts', 'update', next)
+      await refreshFromLocal()
+      return true
+    })
   }
   async function deleteAccount(id) {
     await queueWrite('accounts', 'delete', { id })
     await refreshFromLocal()
   }
-  async function seedDefaultAccounts() {
-    for (const acc of DEFAULT_ACCOUNTS) {
-      const id = crypto.randomUUID()
-      await queueWrite('accounts', 'insert', { id, userId, createdAt: new Date().toISOString(), ...acc })
-    }
-    await refreshFromLocal()
+  // Adds only the starter accounts that aren't there yet, so clicking the
+  // button twice (or after adding some by hand) never makes duplicates.
+  function seedDefaultAccounts() {
+    return oneAtATime(async () => {
+      const have = await liveRowsFor('accounts', userId)
+      for (const acc of DEFAULT_ACCOUNTS) {
+        if (findDuplicateAccount(have, acc)) continue
+        const rec = { id: crypto.randomUUID(), userId, createdAt: new Date().toISOString(), ...acc }
+        await queueWrite('accounts', 'insert', rec)
+        have.push(rec)
+      }
+      await refreshFromLocal()
+    })
   }
 
   // "Use Starter Chart of Accounts" above only ever shows up when someone
@@ -919,18 +945,23 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
   // (including any accounts the user renamed, edited, or added
   // themselves) completely untouched.
   function missingStarterAccounts() {
-    const existingNames = new Set(accounts.map(a => (a.name || '').trim().toLowerCase()))
-    return DEFAULT_ACCOUNTS.filter(acc => !existingNames.has(acc.name.trim().toLowerCase()))
+    // Same rule as adding them: skipped if the name OR the code is already used.
+    return DEFAULT_ACCOUNTS.filter(acc => !findDuplicateAccount(accounts, acc))
   }
 
-  async function addMissingStarterAccounts() {
-    const missing = missingStarterAccounts()
-    for (const acc of missing) {
-      const id = crypto.randomUUID()
-      await queueWrite('accounts', 'insert', { id, userId, createdAt: new Date().toISOString(), ...acc })
-    }
-    await refreshFromLocal()
-    return missing.length
+  function addMissingStarterAccounts() {
+    return oneAtATime(async () => {
+      const have = await liveRowsFor('accounts', userId)
+      let added = 0
+      for (const acc of DEFAULT_ACCOUNTS) {
+        if (findDuplicateAccount(have, acc)) continue // same name, or its code already taken
+        const rec = { id: crypto.randomUUID(), userId, createdAt: new Date().toISOString(), ...acc }
+        await queueWrite('accounts', 'insert', rec)
+        have.push(rec); added++
+      }
+      await refreshFromLocal()
+      return added
+    })
   }
 
   // ---- Voucher Templates ----

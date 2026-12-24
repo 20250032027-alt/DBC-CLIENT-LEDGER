@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react'
 import { useStore } from '../store/useStore.jsx'
 import { useTheme } from '../lib/theme.jsx'
 import { useIsMobile } from '../lib/useIsMobile'
-import { fmt } from '../utils'
+import { fmt, findDuplicateAccount, duplicateAccountMessage, duplicateAccountGroups } from '../utils'
 import { Plus, X, Trash2, Pencil, Sparkles, Search } from 'lucide-react'
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell,
@@ -37,8 +37,10 @@ const TYPE_BADGE = {
 // so "normal" always reads as a positive number, the way a balance sheet does.
 function normalSide(type) { return type === 'asset' || type === 'expense' ? 1 : -1 }
 
-function AccountModal({ account, onClose, onSave }) {
+function AccountModal({ account, accounts = [], onClose, onSave }) {
   const [form, setForm] = useState(account || { code: '', name: '', type: 'asset', description: '' })
+  // Shown as you type, so a duplicate is caught before saving.
+  const dup = findDuplicateAccount(accounts, form, account?.id)
   function set(k, v) { setForm(f => ({ ...f, [k]: v })) }
 
   // Auto-suggest type from account code prefix
@@ -53,7 +55,7 @@ function AccountModal({ account, onClose, onSave }) {
     else if (n >= 5000) set('type', 'expense')
   }
 
-  function submit() { if (form.name) onSave(form) }
+  function submit() { if (form.name?.trim() && !dup) onSave(form) }
 
   return (
     <div className="modal-backdrop" onClick={e => e.target === e.currentTarget && onClose()}>
@@ -86,6 +88,11 @@ function AccountModal({ account, onClose, onSave }) {
               onKeyDown={e => e.key === 'Enter' && submit()}
               placeholder="Cash" />
           </div>
+          {dup && (
+            <div className="form-col-full" style={{ fontSize: 12.5, color: 'var(--red)', background: 'var(--red-dim)', padding: '8px 12px', borderRadius: 'var(--radius-sm)' }}>
+              {duplicateAccountMessage(dup)} Use a different {dup.field}, or use the existing account instead.
+            </div>
+          )}
           <div className="form-group form-col-full">
             <label className="form-label">Description</label>
             <textarea className="form-textarea" value={form.description || ''}
@@ -95,7 +102,7 @@ function AccountModal({ account, onClose, onSave }) {
         </div>
         <div className="modal-footer">
           <button className="btn btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn btn-primary" disabled={!form.name} onClick={submit}>
+          <button className="btn btn-primary" disabled={!form.name?.trim() || !!dup} onClick={submit}>
             {account ? 'Save Changes' : 'Add Account'}
           </button>
         </div>
@@ -137,6 +144,7 @@ export default function ChartOfAccounts() {
   const [addedMissingMsg, setAddedMissingMsg] = useState('')
 
   const missing = missingStarterAccounts()
+  const dupGroups = duplicateAccountGroups(accounts)
 
   async function handleAddMissing() {
     const count = await addMissingStarterAccounts()
@@ -197,6 +205,18 @@ export default function ChartOfAccounts() {
           <Plus size={15} /> New Account
         </button>
       </div>
+
+      {dupGroups.length > 0 && (
+        <div style={{
+          fontSize: 12.5, color: 'var(--text-1)', background: 'var(--amber-dim)', border: '1px solid var(--amber)',
+          borderRadius: 'var(--radius-sm)', padding: '10px 14px', marginBottom: 16, lineHeight: 1.55,
+        }}>
+          <strong>{dupGroups.length} account name{dupGroups.length !== 1 ? 's are' : ' is'} listed more than once:</strong>{' '}
+          {dupGroups.map(g => g.map(a => `"${a.name}"${a.code ? ` (${a.code})` : ''}`).join(' and ')).join('; ')}.
+          {' '}<strong>Their balances are counted twice in Financial Reports</strong> until you delete the extra copy.
+          Keep one: vouchers match accounts by name, so all their entries stay with the one you keep.
+        </div>
+      )}
 
       {accounts.length > 0 && missing.length > 0 && (
         <div style={{
@@ -322,11 +342,13 @@ export default function ChartOfAccounts() {
       {modal && (
         <AccountModal
           account={modal === 'new' ? null : modal}
+          accounts={accounts}
           onClose={() => setModal(null)}
-          onSave={form => {
-            if (modal === 'new') addAccount(form)
-            else updateAccount(modal.id, form)
-            setModal(null)
+          onSave={async form => {
+            // The store refuses a duplicate too (with a message); keep the
+            // form open in that case so nothing typed is lost.
+            const ok = modal === 'new' ? await addAccount(form) : await updateAccount(modal.id, form)
+            if (ok) setModal(null)
           }}
         />
       )}

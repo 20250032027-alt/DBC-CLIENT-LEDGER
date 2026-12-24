@@ -2,7 +2,7 @@
 // problems before an accountant does, each pointing to where to fix it.
 // Counts only, never peso amounts, so it works even when financial
 // figures are turned off for the assistant.
-import { isoDate, postedOnly, voucherTotals } from '../utils'
+import { isoDate, postedOnly, voucherTotals, duplicateAccountGroups } from '../utils'
 
 const MONTH = i => ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][i]
 const list = (vs, max = 2) => vs.slice(0, max).map(v => v.number || 'unnumbered').join(', ') + (vs.length > max ? ` and ${vs.length - max} more` : '')
@@ -22,6 +22,11 @@ export function checkBooks(data, now = new Date()) {
     warn('Your Chart of Accounts is empty — set it up first', 'accounts')
     return { items, issues: 1 }
   }
+
+  // Two accounts with the same name double that balance in the reports.
+  const dups = duplicateAccountGroups(accounts)
+  if (dups.length) warn(`${dups.length} account name${dups.length !== 1 ? 's are' : ' is'} in your Chart of Accounts twice (${dups.slice(0, 2).map(g => g[0].name).join(', ')}) — counted twice in reports`, 'accounts',
+    `${dups.length} duplicate account${dups.length !== 1 ? 's' : ''} in your Chart of Accounts`)
 
   const posted = postedOnly(vouchers)
   const drafts = vouchers.filter(v => v.posted === false)
