@@ -4,7 +4,7 @@ import { showToast } from '../lib/toast'
 import { supabase } from '../lib/supabase'
 import { queueWrite, initSync, stopSync, onSyncStatusChange, pendingCount, syncNow } from '../lib/sync'
 import { DEFAULT_ACCOUNTS } from './defaultAccounts'
-import { nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findAccount, canonicalEntries, todayLocal, findDuplicateAccount, duplicateAccountMessage } from '../utils'
+import { nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findInvoiceVoucher, findAccount, canonicalEntries, todayLocal, findDuplicateAccount, duplicateAccountMessage } from '../utils'
 
 const defaultSettings = {
   company: 'My Company',
@@ -104,6 +104,17 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
   // no number was silently failing to sync (and retrying forever). This
   // assigns one so those old records can finally reach the cloud.
   async function backfillMissingNumbers() {
+    // Billing used to post an invoice's voucher with no number and nothing
+    // tying it to the invoice, so reports counted both. Link any still here.
+    const own = t => db[t].where('userId').equals(userId).filter(r => !r._deleted).toArray()
+    const vs = await own('vouchers')
+    for (const b of await own('bills')) {
+      const v = b.number && findInvoiceVoucher(b, vs)
+      if (!v || v.reference) continue
+      v.reference = b.number
+      await queueWrite('vouchers', 'update', { ...v }, { silent: true })
+    }
+
     const allV = await db.vouchers.where('userId').equals(userId).toArray()
     const missingV = allV.filter(v => !v.number && !v._deleted)
       .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''))
@@ -310,19 +321,19 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
     return match ? match.name : (fallback || preferred)
   }
 
-  async function addBill(bill) {
-    if (blockedByClosing(bill.date || todayLocal())) return null
-    const id = crypto.randomUUID()
-    const rec = { id, userId, createdAt: new Date().toISOString(), number: null, status: 'unpaid', ...bill }
-    await queueWrite('bills', 'insert', rec)
-
+  // Posts an invoice's own entry (Dr Accounts Receivable, Cr revenue). It
+  // needs a number, or the database refuses it, and the invoice number as its
+  // reference, or reports count the invoice twice. Returns null if refused.
+  async function postInvoiceVoucher(bill) {
+    const date = bill.date || todayLocal()
     const arAccount = bill.receivableAccount || coaName('Accounts Receivable', null, accounts)
     const revAccount = bill.revenueAccount || coaName('Service Revenue', 'Sales Revenue', accounts)
-    await insertVoucherRecord({
+    return insertVoucherRecord({
       type: 'general',
-      date: bill.date || todayLocal(),
-      memo: `Invoice (pending #) — ${bill.clientName || ''}`,
-      reference: null,
+      number: nextVoucherNumber('general', date, await liveRowsFor('vouchers', userId)),
+      date,
+      memo: `Invoice ${bill.number || ''} — ${bill.clientName || ''}`,
+      reference: bill.number || null,
       // The customer is recorded on the receivable line itself, so the
       // Subsidiary Ledger knows exactly who owes this amount.
       clientId: bill.clientId || '',
@@ -331,6 +342,15 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
         { account: revAccount, description: `Revenue for invoice`, debit: 0, credit: bill.total },
       ],
     }, { silent: true })
+  }
+
+  async function addBill(bill) {
+    if (blockedByClosing(bill.date || todayLocal())) return null
+    const id = crypto.randomUUID()
+    const rec = { id, userId, createdAt: new Date().toISOString(), number: null, status: 'unpaid', ...bill }
+    await queueWrite('bills', 'insert', rec)
+
+    await postInvoiceVoucher(rec)
 
     await refreshFromLocal()
     return id
@@ -344,11 +364,17 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
     const updated = { ...existing, ...patch, id }
     await queueWrite('bills', 'update', updated)
 
-    if (patch.status === 'paid' && existing.status !== 'paid') {
-      const arAccount = coaName('Accounts Receivable', null, accounts)
+    // An invoice whose own entry was lost (see postInvoiceVoucher) gets it
+    // back first; a payment alone would leave the receivable negative. If that
+    // can't be posted (closed period), leave both out: reports then count the
+    // invoice from Billing itself, as they already did.
+    const paying = patch.status === 'paid' && existing.status !== 'paid'
+    if (paying && (findInvoiceVoucher(existing, await liveRowsFor('vouchers', userId)) || await postInvoiceVoucher(existing))) {
+      const arAccount = existing.receivableAccount || coaName('Accounts Receivable', null, accounts)
       const cashAccount = coaName(patch.cashAccount || 'Cash', null, accounts)
       await insertVoucherRecord({
         type: 'general',
+        number: nextVoucherNumber('general', patch.paidDate || todayLocal(), await liveRowsFor('vouchers', userId)),
         date: patch.paidDate || todayLocal(),
         memo: `Collection for ${updated.number || 'invoice'} — ${updated.clientName || ''}`,
         reference: updated.number || null,

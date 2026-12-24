@@ -415,6 +415,15 @@ export function foldBillingIntoSections(sections, bills, vouchers) {
   return sections
 }
 
+// The voucher that recorded a Billing invoice, or undefined. Matched by the
+// invoice number; older ones carry no number, so those are matched by the
+// "pending #" memo Billing gave them plus the same date, client and amount.
+export function findInvoiceVoucher(bill, vouchers = []) {
+  const receivable = v => (v.entries || []).some(e => Math.abs(parseFloat(e.debit || 0) - parseFloat(bill.total || 0)) < 0.005)
+  return vouchers.find(v => bill.number && v.reference === bill.number && !(v.memo || '').startsWith('Collection for '))
+    || vouchers.find(v => !v.reference && v.memo === `Invoice (pending #) — ${bill.clientName || ''}` && v.date === bill.date && receivable(v))
+}
+
 export function nextBillNumber(date, existingBills) {
   const year = (date || new Date().toISOString()).slice(0, 4)
   const count = existingBills.filter(b => (b.number || '').includes(` ${year}-`)).length

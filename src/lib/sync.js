@@ -24,6 +24,7 @@ const TABLES = {
 }
 
 let syncing = false
+let rescued = false // resendStranded has run for this account since the app opened
 let userId = null
 const listeners = new Set()
 function emitStatus(status) { for (const l of listeners) l(status) }
@@ -41,7 +42,9 @@ export async function queueWrite(table, op, record, { silent = false, deferSync 
   if (op === 'delete') {
     await db[table].update(pkVal, { _dirty: 1, _deleted: 1, updatedAt: now })
   } else {
-    await db[table].put({ ...record, updatedAt: now, _dirty: 1, _deleted: 0 })
+    // _onServer: the cloud is known to have this record (see pushOutbox)
+    const before = await db[table].get(pkVal)
+    await db[table].put({ ...record, updatedAt: now, _dirty: 1, _deleted: 0, _onServer: before?._onServer })
   }
   await db.outbox.add({ table, recordId: pkVal, op, payload: op === 'delete' ? null : { ...record, updatedAt: now }, ts: now, userId })
 
@@ -70,17 +73,13 @@ async function pullTable(table) {
     const pkVal = remote[cfg.pk]
     const local = await db[table].get(pkVal)
 
-    if (!local) {
-      await db[table].put({ ...remote, _dirty: 0, _deleted: 0 })
-      continue
-    }
-    if (!local._dirty) {
-      await db[table].put({ ...remote, _dirty: 0, _deleted: 0 })
+    if (!local || !local._dirty) {
+      await db[table].put({ ...remote, _dirty: 0, _deleted: 0, _onServer: 1 })
       continue
     }
     // local has a pending edit — last-write-wins on updatedAt
     if (new Date(remote.updatedAt) > new Date(local.updatedAt)) {
-      await db[table].put({ ...remote, _dirty: 0, _deleted: 0 })
+      await db[table].put({ ...remote, _dirty: 0, _deleted: 0, _onServer: 1 })
       await db.outbox.where({ table, recordId: pkVal }).delete()
       await db.conflicts.add({
         table, recordId: pkVal, ts: new Date().toISOString(),
@@ -90,6 +89,7 @@ async function pullTable(table) {
       })
     }
     // else: local edit is newer, keep it dirty — push phase will send it
+    else if (!local._onServer) await db[table].update(pkVal, { _onServer: 1 })
   }
 
   // rows deleted on the server that we still have locally (and aren't
@@ -103,6 +103,25 @@ async function pullTable(table) {
     const pkVal = row[cfg.pk]
     if (!remoteIds.has(pkVal) && !row._dirty) {
       await db[table].delete(pkVal)
+    }
+  }
+}
+
+// ---- rescue: records the cloud refused earlier ----
+// When the database refuses a record for good (say, a missing column), it
+// leaves the queue but stays on this device marked dirty. Nothing ever sent
+// it again, even after the database was fixed, so it existed on one device
+// only. Once each time the app opens, those records go back in the queue.
+// If the database still refuses them, they simply stay as they were.
+async function resendStranded(tables) {
+  const queued = new Set((await db.outbox.where('userId').equals(userId).toArray()).map(e => `${e.table}:${e.recordId}`))
+  for (const table of tables) {
+    const pk = TABLES[table].pk
+    const stuck = (await db[table].where('userId').equals(userId).toArray())
+      .filter(r => r._dirty && !queued.has(`${table}:${r[pk]}`))
+    for (const r of stuck) {
+      const op = r._deleted ? 'delete' : 'insert' // insert is an upsert, so it also covers a refused edit
+      await db.outbox.add({ table, recordId: r[pk], op, payload: r._deleted ? null : r, ts: new Date().toISOString(), userId })
     }
   }
 }
@@ -155,14 +174,22 @@ async function pushOutbox() {
           .upsert(cfg.toDb(entry.payload, 'insert')).select()
         if (error) throw error
         if (data && data[0]) {
-          await db[entry.table].put({ ...fromDb(data[0]), _dirty: 1, _deleted: 0 })
+          await db[entry.table].put({ ...fromDb(data[0]), _dirty: 1, _deleted: 0, _onServer: 1 })
         }
       } else if (entry.op === 'update') {
         const filterCol = cfg.pk === 'userId' ? 'user_id' : 'id'
         const { error, data } = await supabase.from(cfg.remote)
           .update(cfg.toDb(entry.payload, 'update')).eq(filterCol, entry.recordId).select()
         if (error) throw error
-        if (!data || data.length === 0) {
+        const local = data?.length ? null : await db[entry.table].get(entry.recordId)
+        if (local && !local._onServer) {
+          // The cloud never had this record: its first save was refused. This
+          // used to be mistaken for "deleted elsewhere", which erased the only
+          // copy. Send the whole record instead.
+          const { error: e2 } = await supabase.from(cfg.remote).upsert(cfg.toDb(entry.payload, 'insert')).select()
+          if (e2) throw e2
+          await db[entry.table].update(entry.recordId, { _onServer: 1 })
+        } else if (!data || data.length === 0) {
           // record no longer exists remotely (deleted elsewhere) — drop it locally
           await db[entry.table].delete(entry.recordId)
           await db.conflicts.add({
@@ -191,7 +218,8 @@ async function pushOutbox() {
       // nothing disappears, it just stops trying to auto-sync this one
       // change until someone looks at it.
       console.error(`Sync: permanent error on ${entry.table} (${entry.op}), skipping this entry:`, err.message)
-      await db.conflicts.add({
+      // One notice per record, not another each time it's retried.
+      if (!(await db.conflicts.where({ table: entry.table, recordId: entry.recordId }).count())) await db.conflicts.add({
         table: entry.table, recordId: entry.recordId, ts: new Date().toISOString(),
         message: `A change to this record couldn't be saved (${err.message || 'data conflict'}) — it's still saved on this device, but needs another look before it'll sync.`,
       })
@@ -222,10 +250,12 @@ export async function syncNow() {
   // prevent push from running at all this cycle. Before this, a single
   // failing table silently stalled the entire sync pass, pull and push
   // alike, every 30 seconds, until that one table recovered.
+  const pulled = []
   for (const table of Object.keys(TABLES)) {
     if (missingTables.has(table)) continue
     try {
       await pullTable(table)
+      pulled.push(table)
     } catch (e) {
       if (isMissingTable(e)) {
         missingTables.add(table)
@@ -237,6 +267,8 @@ export async function syncNow() {
     }
   }
   try {
+    // Only after a clean download, so a newer copy from another device wins.
+    if (!rescued && !hadError) { rescued = true; await resendStranded(pulled) }
     await pushOutbox()
   } catch (e) {
     hadError = true
@@ -248,6 +280,7 @@ export async function syncNow() {
 
 let intervalHandle = null
 export function initSync(uid) {
+  if (userId !== uid) rescued = false
   userId = uid
   window.addEventListener('online', syncNow)
   if (!intervalHandle) intervalHandle = setInterval(syncNow, 30000)

@@ -10,7 +10,7 @@ const BILL_COLS = new Set([
 ])
 
 // Local-only Dexie bookkeeping fields — never real DB columns, strip always.
-const NEVER_SEND = new Set(['_dirty', '_deleted'])
+const NEVER_SEND = new Set(['_dirty', '_deleted', '_onServer'])
 // On UPDATE, don't touch identity/creation fields — id/userId shouldn't move,
 // and createdAt should never be reset to sync time. On INSERT these are
 // required (id so the local and remote copies share a primary key, userId
