@@ -258,7 +258,7 @@ function InstallBanner() {
 function AppShell({ userEmail, bypassApprovalGate }) {
   const [page, setPage] = useState('dashboard')
   const [sidebarOpen, setSidebarOpen] = useState(false)
-  const { loading, error, clearError, conflicts, clearConflicts, settings } = useStore()
+  const { loading, loadFailed, retryLoad, error, clearError, conflicts, clearConflicts, settings } = useStore()
   const { sidebarCollapsed, toggleSidebarCollapsed } = useTheme()
   const Page = PAGES[page]
 
@@ -330,6 +330,23 @@ function AppShell({ userEmail, bypassApprovalGate }) {
       <div style={{ minHeight: '100dvh', display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center', justifyContent: 'center', color: 'var(--text-2)' }}>
         <Loader2 size={22} className="spin" />
         <span style={{ fontSize: 13 }}>Loading your data…</span>
+      </div>
+    )
+  }
+
+  if (loadFailed) {
+    return (
+      <div style={{ minHeight: '100dvh', display: 'flex', flexDirection: 'column', gap: 14, alignItems: 'center', justifyContent: 'center', color: 'var(--text-2)', padding: 24, textAlign: 'center' }}>
+        <WifiOff size={28} style={{ color: 'var(--amber)' }} />
+        <div style={{ fontSize: 15, fontWeight: 600, color: 'var(--text-1)' }}>This account couldn't be loaded</div>
+        <div style={{ fontSize: 13, maxWidth: 380 }}>
+          Nothing is lost. This device doesn't have a copy yet, so it needs the internet the first time.
+          Check your connection, then try again.
+        </div>
+        <button className="btn btn-primary btn-sm" onClick={retryLoad}><RefreshCw size={14} /> Try again</button>
+        {!bypassApprovalGate && (
+          <button className="btn btn-ghost btn-sm" onClick={() => supabase.auth.signOut()}><LogOut size={14} /> Sign Out</button>
+        )}
       </div>
     )
   }
@@ -1079,7 +1096,7 @@ function AppInner() {
   if (session.user.email === ADMIN_EMAIL) {
     if (viewingClient) {
       return (
-        <StoreProvider userId={viewingClient.userId} userEmail={ADMIN_EMAIL}>
+        <StoreProvider key={viewingClient.userId} userId={viewingClient.userId} userEmail={ADMIN_EMAIL} canCreateSettings={false}>
           <ToastHost /><ConnectivityWatcher />
           <AdminBanner company={viewingClient.company} onExit={() => setViewingClient(null)} />
           <AppShell userEmail={ADMIN_EMAIL} bypassApprovalGate />

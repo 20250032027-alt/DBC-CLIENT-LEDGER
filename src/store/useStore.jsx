@@ -2,7 +2,7 @@ import { useState, useEffect, createContext, useContext, useCallback, useRef } f
 import { db, liveRowsFor } from '../lib/db'
 import { showToast } from '../lib/toast'
 import { supabase } from '../lib/supabase'
-import { queueWrite, initSync, stopSync, onSyncStatusChange, pendingCount, syncNow } from '../lib/sync'
+import { queueWrite, initSync, stopSync, hasDownloaded, onSyncStatusChange, pendingCount, syncNow } from '../lib/sync'
 import { DEFAULT_ACCOUNTS } from './defaultAccounts'
 import { nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findInvoiceVoucher, findAccount, canonicalEntries, todayLocal, findDuplicateAccount, duplicateAccountMessage } from '../utils'
 
@@ -43,7 +43,9 @@ function sortByCode(list) {
 
 const StoreContext = createContext(null)
 
-export function StoreProvider({ children, userId, initialCompany, userEmail }) {
+// canCreateSettings: false while the admin is looking at a client's ledger,
+// so opening one can never create a settings row in the admin's name.
+export function StoreProvider({ children, userId, initialCompany, userEmail, canCreateSettings = true }) {
   const [clients, setClients] = useState([])
   const [vouchers, setVouchers] = useState([])
   const [bills, setBills] = useState([])
@@ -61,6 +63,8 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
   const [invoiceItems, setInvoiceItems] = useState([])
   const [settings, setSettings] = useState(defaultSettings)
   const [loading, setLoading] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false) // settings couldn't be downloaded, and none are saved here
+  const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState(null)
   const [syncStatus, setSyncStatus] = useState('idle')
   const [pending, setPending] = useState(0)
@@ -142,12 +146,14 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
 
     async function boot() {
       setLoading(true)
+      setLoadFailed(false)
       setError(null)
       await refreshFromLocal()
       if (cancelled) return
 
       initSync(userId)
       if (navigator.onLine) await syncNow()
+      if (cancelled) return
       await backfillMissingNumbers()
 
       // Only bootstrap default settings if there's genuinely no row for this
@@ -157,14 +163,23 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
       // already on the server, and queue a phantom insert that permanently
       // collides with the real row.
       const existingSettings = await db.settings.get(userId)
-      if (!existingSettings) {
+      if (cancelled) return
+      if (!existingSettings && !hasDownloaded('settings', userId)) {
+        // Offline, or the download failed. The account may well have real
+        // settings, and saving blank ones now would replace them (company,
+        // TIN, passwords, Team Members, approval). Ask to try again instead.
+        setLoadFailed(true)
+        setLoading(false)
+        return
+      }
+      if (!existingSettings && canCreateSettings) {
         const seedSettings = {
           ...defaultSettings,
           ...(initialCompany ? { company: initialCompany } : {}),
           ...(userEmail ? { email: userEmail } : {}),
         }
         await queueWrite('settings', 'insert', { userId, ...seedSettings }, { silent: true })
-      } else {
+      } else if (existingSettings) {
         // One-time, automatic migration: hash any legacy plaintext
         // deletePassword or team-member `password` field left over from
         // before hashing was added, then remove the plaintext. Runs here
@@ -207,7 +222,7 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
     })
 
     return () => { cancelled = true; unsub(); stopSync() }
-  }, [userId, refreshFromLocal])
+  }, [userId, refreshFromLocal, attempt])
 
   function refresh() { refreshFromLocal() }
   function fail(e, fallbackMsg) { setError(e?.message || fallbackMsg) }
@@ -1057,7 +1072,7 @@ export function StoreProvider({ children, userId, initialCompany, userEmail }) {
   return (
     <StoreContext.Provider value={{
       userId,
-      clients, vouchers, bills, accounts, templates, settings, loading, error,
+      clients, vouchers, bills, accounts, templates, settings, loading, loadFailed, retryLoad: () => setAttempt(n => n + 1), error,
       menuItems, posSales,
       rawMaterials, rawMaterialEntries,
       products, assemblyItems,
