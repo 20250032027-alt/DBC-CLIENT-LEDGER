@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useMemo, Fragment } from 'react'
 import { useStore } from '../store/useStore.jsx'
-import { fmt, fmtDate, htmlSafe, findAccount, importRowAmounts, isInputVatAccount, voucherTotals, VOUCHER_TITLE, nextVoucherNumber, formatTin, normalizeTin, subsidiaryKindOf, findClientByName, todayLocal, voucherLock, checkVoucherPassword, VOUCHER_ACTIONS, voucherContentKey } from '../utils'
+import { fmt, fmtDate, htmlSafe, findAccount, importRowAmounts, isInputVatAccount, isImportVatAccount, voucherTotals, VOUCHER_TITLE, nextVoucherNumber, formatTin, normalizeTin, subsidiaryKindOf, findClientByName, todayLocal, voucherLock, checkVoucherPassword, VOUCHER_ACTIONS, voucherContentKey } from '../utils'
 import { Plus, X, Trash2, Pencil, Search, CheckCircle, AlertCircle, FileText, Download, BookMarked, ChevronDown, ChevronUp, Delete, Calculator, Printer, Paperclip, Loader2, ExternalLink, Lock } from 'lucide-react'
 import { showToast } from '../lib/toast'
 import { compressAttachment } from '../lib/compressAttachment'
@@ -99,11 +99,11 @@ const IMPORT_SUBHEADER_ROW = ['', '', '', '', '', '', '', '', 'Debit', 'Credit']
 async function downloadVoucherImportTemplate(journalType, accounts, taxAccountName) {
   const XLSX = await import('xlsx')
   const isDisbursement = journalType === 'cash disbursement'
-  const claims = isDisbursement && isInputVatAccount(accounts, taxAccountName)
+  const isVat = isImportVatAccount(accounts, taxAccountName, isDisbursement)
 
   const sampleRow = isDisbursement
     ? ['SI#001', '', 'Cugman Golden Petron Service Station', '103-312-661-00000',
-       'Infront of Magnolia Highway Cugman, Cagayan de Oro City', 2364.83, 283.78, 2081.05, 'Fuel, Oil & Gas', 'Cash']
+       'Infront of Magnolia Highway Cugman, Cagayan de Oro City', 2364.83, 253.37, 2111.46, 'Fuel, Oil & Gas', 'Cash']
     : ['OR#001', '', 'Juan Dela Cruz', '000-000-000-000',
        '123 Rizal St, Davao City', 5000, 0, 5000, 'Cash', 'Sales Revenue']
 
@@ -123,16 +123,16 @@ async function downloadVoucherImportTemplate(journalType, accounts, taxAccountNa
     { Field: 'Payee', Notes: 'Name of the person or entity being paid / received from' },
     { Field: 'TIN No.', Notes: "Optional — payee's BIR Tax Identification Number" },
     { Field: 'Address', Notes: "Optional — payee's address" },
-    { Field: 'Debit Amount', Notes: claims
-        ? 'The full amount paid, including VAT. All of it comes out of the "Account Title (Credit)" account'
+    { Field: 'Debit Amount', Notes: isVat
+        ? `The full amount ${isDisbursement ? 'paid' : 'received'}, including VAT. All of it goes through cash`
         : `The full/gross amount — posted as a debit to the "Account Title (Debit)" account` },
-    { Field: 'Vat', Notes: claims
-        ? `The VAT the supplier charged — claimed back in "${taxAccountName}". The rest is the expense. Leave 0 or blank if none.`
+    { Field: 'Vat', Notes: isVat
+        ? `The VAT inside the Debit Amount (at 12%: Debit Amount ÷ 1.12 × 0.12) — ${isDisbursement ? `claimed back in "${taxAccountName}". The rest is the expense` : `owed to the BIR in "${taxAccountName}". The rest is the sale`}. Leave 0 or blank if none.`
         : taxAccountName
         ? `The withheld/tax portion — posted to "${taxAccountName}" (set per import). Leave 0 or blank if none.`
         : 'The withheld/tax portion, if any. Pick which account this posts to when you upload (leave 0/blank if none apply).' },
-    { Field: 'Cash', Notes: claims
-        ? 'Debit Amount minus Vat — the cost before VAT, posted as the expense. Must equal Debit Amount − Vat.'
+    { Field: 'Cash', Notes: isVat
+        ? `Debit Amount minus Vat — the amount before VAT, posted as the ${isDisbursement ? 'expense' : 'sale'}. Must equal Debit Amount − Vat.`
         : 'Debit Amount minus Vat — the actual cash amount. Must equal Debit Amount − Vat.' },
     { Field: 'Account Title (Debit)', Notes: isDisbursement ? 'The expense/asset account being debited, e.g. "Fuel, Oil & Gas"' : 'Usually "Cash" or "Bank" — must match your Chart of Accounts' },
     { Field: 'Account Title (Credit)', Notes: isDisbursement ? 'Usually "Cash" or "Bank" — must match your Chart of Accounts' : 'The revenue/income account being credited, e.g. "Sales Revenue"' },
@@ -182,7 +182,7 @@ function parseVoucherImportRows(aoa, journalType, taxAccountName, accounts, clie
 
   const dataStart = headerRowIdx + 2
   const isDisbursement = journalType === 'cash disbursement'
-  const claimsInputVat = isInputVatAccount(accounts, taxAccountName)
+  const isVat = isImportVatAccount(accounts, taxAccountName, isDisbursement)
   const entries = []
   // Account names the sheet uses that this company doesn't have yet,
   // de-duplicated — shown as one clear list with a one-click "add these",
@@ -259,7 +259,7 @@ function parseVoucherImportRows(aoa, journalType, taxAccountName, accounts, clie
     // row contributes only a debit, or only a credit, if that's what's
     // on the sheet; the voucher doesn't force every row to balance on
     // its own the way a normal manually-entered voucher would.
-    const amounts = importRowAmounts({ isDisbursement, debitAmount: safeDebit, vat: vatAmount, cash: safeCash, claimsInputVat })
+    const amounts = importRowAmounts({ isDisbursement, debitAmount: safeDebit, vat: vatAmount, cash: safeCash, isVat })
     if (isDisbursement && !!accountDebit !== !!accountCredit) oneSidedRows++
     if (accountDebit) entries.push(line(accountDebit, amounts.debit, 0))
     if (vatAmount > 0 && taxAccountName) entries.push(line(taxAccountName, amounts.taxDebit, amounts.taxCredit))
@@ -338,7 +338,7 @@ function ImportVouchersModal({ settings, accounts, clients, vouchers, onImport, 
     setTaxTouched(false)
   }
   const isDisbursement = journalType === 'cash disbursement'
-  const claimsInputVat = isDisbursement && isInputVatAccount(accounts, taxAccountName)
+  const isVat = isImportVatAccount(accounts, taxAccountName, isDisbursement)
   const needsInputVat = isDisbursement && !guessTaxAccount(accounts, journalType)
 
   const parsed = useMemo(
@@ -437,13 +437,14 @@ function ImportVouchersModal({ settings, accounts, clients, vouchers, onImport, 
               </div>
             </div>
 
-            {isDisbursement && taxAccountName && (
+            {taxAccountName && (
               <div style={{ fontSize: 12.5, color: 'var(--text-2)', marginBottom: 12, lineHeight: 1.5 }}>
-                {claimsInputVat
-                  ? <>Vat is <strong>claimed back</strong>: 1,120 with 120 Vat becomes 1,000 expense and 120 {taxAccountName}, and the full 1,120 comes out of cash.</>
-                  : <>Vat is treated as <strong>tax you held back</strong>: 1,120 with 120 Vat becomes 1,120 expense and 120 owed in {taxAccountName}, and 1,000 comes out of cash.</>}
-                {claimsInputVat && settings?.taxScheme === 'percentage' && (
-                  <div style={{ color: 'var(--amber)', marginTop: 4 }}>This company is set to Percentage Tax (Non-VAT). Non-VAT businesses usually can't claim Input VAT, so check with your accountant first.</div>
+                {isVat && isDisbursement && <>Vat is <strong>claimed back</strong>: 1,120 with 120 Vat becomes 1,000 expense and 120 {taxAccountName}, and the full 1,120 comes out of cash.</>}
+                {isVat && !isDisbursement && <>Vat is <strong>owed to the BIR</strong>: 1,120 with 120 Vat becomes a 1,000 sale and 120 {taxAccountName}, and the full 1,120 goes into cash.</>}
+                {!isVat && isDisbursement && <>Vat is treated as <strong>tax you held back</strong>: 1,120 with 120 Vat becomes 1,120 expense and 120 owed in {taxAccountName}, and 1,000 comes out of cash.</>}
+                {!isVat && !isDisbursement && <>Vat is treated as <strong>tax held back from you</strong>: 1,120 with 120 Vat becomes a 1,120 sale and 120 in {taxAccountName}, and 1,000 goes into cash.</>}
+                {isVat && settings?.taxScheme === 'percentage' && (
+                  <div style={{ color: 'var(--amber)', marginTop: 4 }}>This company is set to Percentage Tax (Non-VAT). Non-VAT businesses usually don't charge VAT or claim it back, so check with your accountant first.</div>
                 )}
               </div>
             )}
