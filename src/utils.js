@@ -448,6 +448,14 @@ export function invoiceEntries(bill, { receivable, revenue, taxAccount }) {
     ...(tax ? [{ account: taxAccount, description: 'Tax on invoice', debit: 0, credit: tax }] : []),
   ]
 }
+// Sales page prices already include VAT, so it's taken out of the total:
+// 1,120 at 12% is a 1,000 sale and 120 VAT. Percentage tax isn't part of the
+// price (it's the business's own cost), so nothing is taken out for it.
+export function vatInside(total, settings) {
+  if (settings?.taxScheme === 'percentage') return 0
+  const rate = Number(settings?.vatRate ?? 12) || 0
+  return Math.round((total - Math.round((total / (1 + rate / 100)) * 100) / 100) * 100) / 100
+}
 export function findInvoiceVoucher(bill, vouchers = []) {
   const receivable = v => (v.entries || []).some(e => Math.abs(parseFloat(e.debit || 0) - parseFloat(bill.total || 0)) < 0.005)
   return vouchers.find(v => bill.number && v.reference === bill.number && !(v.memo || '').startsWith('Collection for '))

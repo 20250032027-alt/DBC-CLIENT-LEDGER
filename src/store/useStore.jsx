@@ -4,7 +4,7 @@ import { showToast } from '../lib/toast'
 import { supabase } from '../lib/supabase'
 import { queueWrite, initSync, stopSync, hasDownloaded, onSyncStatusChange, pendingCount, syncNow } from '../lib/sync'
 import { DEFAULT_ACCOUNTS } from './defaultAccounts'
-import { nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findInvoiceVoucher, isCollectionVoucher, invoiceEntries, salesTaxAccount, findAccount, canonicalEntries, todayLocal, findDuplicateAccount, duplicateAccountMessage } from '../utils'
+import { voucherTotals, nextVoucherNumber, nextBillNumber, nextPosSaleNumber, generateSalt, hashSecret, findInvoiceVoucher, isCollectionVoucher, invoiceEntries, salesTaxAccount, vatInside, findAccount, canonicalEntries, todayLocal, findDuplicateAccount, duplicateAccountMessage } from '../utils'
 
 const defaultSettings = {
   company: 'My Company',
@@ -684,13 +684,15 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
   const findSalesVoucher = (inv, all) => (inv.reference ? all.find(v => v.type === 'sales' && v.number === inv.reference && v.reference === inv.reference) : undefined)
   function salesVoucherFields(inv, total) {
     const cashAccount = coaName('Cash', null, accounts)
+    const vat = vatInside(total, settings)
     const debitAccount = inv.paymentType === 'Credit' ? (coaName('Accounts Receivable', null, accounts) || cashAccount) : cashAccount
     return {
       date: inv.date,
       memo: `Sales invoice${inv.referenceNo ? ` ${inv.referenceNo}` : ''}${inv.client ? ` — ${inv.client}` : ''}`,
       entries: [
         { account: debitAccount, description: 'Sales invoice', debit: total, credit: 0 },
-        { account: coaName('Sales Revenue', 'Service Revenue', accounts), description: 'Sales invoice', debit: 0, credit: total },
+        { account: coaName('Sales Revenue', 'Service Revenue', accounts), description: 'Sales invoice', debit: 0, credit: Math.round((total - vat) * 100) / 100 },
+        ...(vat ? [{ account: coaName(salesTaxAccount('vat'), null, accounts), description: 'VAT included in the price', debit: 0, credit: vat }] : []),
       ],
     }
   }
@@ -743,7 +745,12 @@ export function StoreProvider({ children, userId, initialCompany, userEmail, can
       await insertInvoiceItems(id, items)
     }
     const total = saleTotal(items)
-    if (voucher && total > 0) await queueWrite('vouchers', 'update', { ...voucher, ...salesVoucherFields(inv, total) }, { silent: true })
+    if (voucher && total > 0) {
+      const fields = salesVoucherFields(inv, total)
+      // Fixing a note or date shouldn't recompute an old sale's tax at today's rate.
+      if (inv.paymentType === existing.paymentType && Math.abs(voucherTotals(voucher.entries).debit - total) < 0.005) fields.entries = voucher.entries
+      await queueWrite('vouchers', 'update', { ...voucher, ...fields }, { silent: true })
+    }
     else if (voucher) await queueWrite('vouchers', 'delete', { id: voucher.id }, { silent: true })
     else if (total > 0) await postSalesVoucher(inv, total)
     await refreshFromLocal()

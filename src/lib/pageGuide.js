@@ -126,6 +126,7 @@ Production uses these recipes to use up raw materials automatically.`,
   sales: `**Sales** records your product sales as invoices, each with one or more products.
 
 - Choose Cash or Credit. Each sale is posted to your books automatically, and editing or deleting it updates them.
+- If you're VAT-registered, prices **include VAT**. The app takes it out for you and puts it in VAT Payable.
 - Note: a sale doesn't reduce product stock in this app.
 - Editing or deleting a sale needs the deletion password.`,
 
